@@ -44,7 +44,7 @@
 <section class="page cover">
   <img src="../img/logo.png" alt="NetMon">
   <h1>Installare la sonda NetMon<br>su Home Assistant</h1>
-  <p class="sub">Guida passo passo, con le schermate · versione 1.1.20261201-223415</p>
+  <p class="sub">Guida passo passo, con le schermate · versione 1.1.20261201-230619</p>
   <div class="box">
     <p>La sonda di NetMon gira dentro Home Assistant come <b>app</b> (add-on), al posto del Raspberry Pi: fa i ping
       ai dispositivi di casa, legge il FRITZ!Box (anche l'elenco dei dispositivi in rete) o il router 4G/5G ZTE, fa gli speedtest (anche
@@ -219,9 +219,12 @@
     nella rete del router.</p>
   <ul>
     <li>nella <b>pagina locale</b> della sonda, sezione <b>Router</b> → <i>Router 4G/5G ZTE</i>: spunta <i>Collega il router
-      ZTE</i>, scrivi l'indirizzo (di solito <code>192.168.0.1</code>) e la <b>password della pagina web del router</b>,
-      premi <b>Prova collegamento</b> e salva. La password resta nella sonda, dentro Home Assistant, e non passa dal
-      server; la sonda legge soltanto, non cambia niente nel router;</li>
+      ZTE</i>, scrivi l'indirizzo (di solito <code>192.168.0.1</code>; sull'MC7010 Vodafone <code>192.168.254.1</code>),
+      l'<b>utente</b> e la <b>password della pagina web del router</b>, premi <b>Prova collegamento</b> e salva. L'utente
+      serve sui firmware con più utenti, come l'MC7010 Vodafone Italia (per esempio <code>Superuser</code> o
+      <code>admin</code>); se la pagina del router chiede solo la password lascialo vuoto (la sonda prova anche
+      <code>admin</code>). Utente e password restano nella sonda, dentro Home Assistant, e non passano dal server; la
+      sonda legge soltanto, non cambia niente nel router;</li>
     <li>nella <b>pagina di stato</b>, in <i>Stato rete › Router</i>, insieme ai riquadri dei FRITZ!Box, compare il riquadro <b>Router ZTE</b>: operatore, tipo di rete
       (5G SA, 5G NSA, 4G), tacche, RSRP, SINR, RSRQ e banda, velocità del momento, IP e cella;</li>
     <li><b>Questo mese</b>: dati scaricati e caricati e la barra del consumo rispetto alla <b>soglia mensile</b>, quella del
@@ -231,7 +234,7 @@
       tacche e consumo del mese).</li>
   </ul>
   <div class="note">Molti router ZTE accettano <b>un accesso alla volta</b>: se la pagina web del router ti chiede di nuovo
-    la password mentre la sonda è collegata, chiudila e la sonda riprende da sola. Con una password sbagliata la sonda
+    la password mentre la sonda è collegata, chiudila e la sonda riprende da sola. Dopo un accesso non riuscito la sonda
     riprova dopo 15 minuti, così il router non blocca l'accesso. Il router ZTE non conta nel limite dei FRITZ!Box
     dell'account.</div>
 </section>

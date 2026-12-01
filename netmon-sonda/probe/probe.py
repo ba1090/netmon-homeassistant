@@ -8,7 +8,7 @@ con cache, buffer letto e scritto a pezzi.
 Dipendenze (Debian, Raspberry Pi OS e simili): sudo apt install python3-yaml
 (fritzconnection, facoltativa, solo per il FRITZ!Box)
 """
-__version__ = "1.1.20261127-220041"
+__version__ = "1.1.20261201-145824"
 import http.client
 import fcntl
 import ipaddress
@@ -566,6 +566,9 @@ def load_config():
     cfg.setdefault("fritz_password", "")
     cfg.setdefault("fritz_more", [])         # altri FRITZ!Box (ripetitori, altri posti): vedi fritz_boxes()
     cfg.setdefault("fritz_max", 4)           # quanti oltre al primo (lo decide l'amministratore)
+    cfg.setdefault("zte_enabled", False)     # router 4G/5G ZTE (MC7010 e simili): vedi zte_router()
+    cfg.setdefault("zte_host", "")
+    cfg.setdefault("zte_password", "")
     cfg.setdefault("devices_max", 30)        # dispositivi controllabili (lo decide l'amministratore)
     cfg.setdefault("traffic_interval", 30)
     cfg.setdefault("ping_parallel", 2)       # ping contemporanei (1 = uno alla volta)   # secondi tra due campioni di traffico (0 = disattivato)
@@ -1628,6 +1631,35 @@ def fritz_summaries(cfg, wait=50):
     return main, others
 
 
+ZTE_BOX = "zte"                  # id del router ZTE nello storico del traffico (accanto ai FRITZ!Box)
+_zte = {"key": None, "router": None}
+_zte_lock = threading.Lock()
+
+
+def zte_router(cfg):
+    """Sessione con il router ZTE della configurazione (la stessa per riepilogo e traffico), o None."""
+    if not cfg.get("zte_enabled") or not valid_host(cfg.get("zte_host") or ""):
+        return None
+    key = (str(cfg["zte_host"]), str(cfg.get("zte_password") or ""))
+    with _zte_lock:
+        if _zte["key"] != key:
+            _zte["key"], _zte["router"] = key, sysops.ZteRouter(*key)
+        return _zte["router"]
+
+
+def zte_summary(cfg):
+    """Riepilogo del router ZTE per il report, None se non configurato."""
+    router = zte_router(cfg)
+    if router is None:
+        return None
+    try:
+        return router.summary()
+    except sysops.ZteError as exc:
+        return {"ok": False, "error": str(exc)[:200]}
+    except OSError as exc:
+        return {"ok": False, "error": "router non raggiungibile: " + str(getattr(exc, "reason", exc))[:150]}
+
+
 class TrafficSampler(threading.Thread):
     """Legge il traffico Internet dei FRITZ!Box principali ogni `traffic_interval` secondi, in un
     thread separato dai ping. I campioni [ts, up bit/s, down bit/s, durata s] restano in memoria,
@@ -1655,14 +1687,19 @@ class TrafficSampler(threading.Thread):
     def _sample(self, box, every):
         bid = box["id"]
         try:
-            now, sent, recv, r_up, r_down = fritz_for(bid).addon_infos(box)
+            if bid == ZTE_BOX:
+                now, sent, recv, r_up, r_down = box["router"].counters()
+            else:
+                now, sent, recv, r_up, r_down = fritz_for(bid).addon_infos(box)
         except Exception as exc:  # noqa: BLE001
-            fritz_for(bid).failed()
+            if bid != ZTE_BOX:
+                fritz_for(bid).failed()
             self._prev.pop(bid, None)
             self._down_until[bid] = time.monotonic() + self.RETRY_AFTER
             if time.time() - self._last_error.get(bid, 0) > 300:      # un messaggio ogni 5 minuti al massimo
                 self._last_error[bid] = time.time()
-                log.error("Lettura del traffico dal FRITZ!Box %s non riuscita: %s", box["name"] or box["fritz_host"], exc)
+                log.error("Lettura del traffico dal %s non riuscita: %s",
+                          "router ZTE" if bid == ZTE_BOX else "FRITZ!Box " + (box["name"] or box["fritz_host"]), exc)
             return
         prev = self._prev.get(bid)
         if prev and sent is not None and recv is not None \
@@ -1686,6 +1723,9 @@ class TrafficSampler(threading.Thread):
             cfg = self.cfg
             every = int((cfg or {}).get("traffic_interval") or 0)
             boxes = [b for b in fritz_boxes(cfg or {}) if b["role"] == "main"]
+            router = _safe(lambda: zte_router(cfg or {}), None)
+            if router is not None:              # router ZTE: stesso campionamento, id «zte»
+                boxes.append({"id": ZTE_BOX, "name": "ZTE", "router": router})
             if not boxes or every <= 0:
                 self._prev.clear()
                 time.sleep(30)                 # FRITZ!Box non usato: controllo raro
@@ -2670,7 +2710,7 @@ def main():
     last_down, last_ok_log, sent_once = None, 0.0, False
     server_ms = None          # durata dell'ultimo invio riuscito (ms): la pagina la mostra come latenza verso la VM
 
-    fritz_job = None
+    fritz_job = zte_job = None
     while True:
         start = time.monotonic()
 
@@ -2689,6 +2729,8 @@ def main():
         devices = cfg["devices"]          # {nome: ip_o_hostname}
         # riepilogo FRITZ!Box in parallelo ai ping (se il precedente è ancora in corso, lo aspetto)
         fritz_job = Background(fritz_summaries, cfg) if fritz_job is None or not fritz_job.is_alive() else fritz_job
+        if cfg.get("zte_enabled"):
+            zte_job = Background(zte_summary, cfg) if zte_job is None or not zte_job.is_alive() else zte_job
         cycle += 1
         results = run_pings(devices, cfg, cycle)
         down = [n for n, (ok, _) in results.items() if not ok]
@@ -2720,6 +2762,13 @@ def main():
             payload["fritz"] = fritz
         if fritz_more:
             payload["fritz_boxes"] = fritz_more    # gli altri FRITZ!Box (un server vecchio li ignora)
+        if cfg.get("zte_enabled") and zte_job is not None:
+            try:
+                zte = zte_job.result(timeout=20)
+            except Exception as exc:  # noqa: BLE001
+                zte = {"ok": False, "error": str(exc).replace("FRITZ!Box", "router ZTE")[:200]}
+            if zte is not None:
+                payload["zte"] = zte               # router 4G/5G ZTE (un server vecchio lo ignora)
         payload["system"] = _safe(lambda: collect_system(cfg), None)
         if server_ms is not None and isinstance(payload["system"], dict):
             payload["system"]["server_ms"] = server_ms

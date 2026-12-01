@@ -18,7 +18,7 @@ installa-sonda.sh --aggiorna. Con un server vecchio si usa l'aggiornamento dei s
 Log e stato degli aggiornamenti li scrive root in SYS_DIR (cartella di root, qui solo letta):
 nella cartella della sonda, scrivibile dal servizio, root non scrive più nulla.
 """
-__version__ = "1.1.20261127-220041"
+__version__ = "1.1.20261201-145824"
 import base64
 import hashlib
 import json
@@ -699,3 +699,275 @@ def wifi_networks() -> dict:
         return {"nm": True, "known": known[:10]}
     except (OSError, subprocess.TimeoutExpired):
         return {"nm": False, "known": []}
+
+
+# ---------------------------------------------------------------- router 4G/5G ZTE (MC7010 e simili)
+# I router ZTE con la pagina web «goform» (MC7010, MC801A, MF289…) danno segnale, traffico e soglia
+# mensile in JSON: GET /goform/goform_get_cmd_process?cmd=campo1,campo2&multi_data=1. Molti campi
+# si leggono solo dopo l'accesso (POST goformId=LOGIN): la password viaggia come
+# SHA256(SHA256(password) + LD) in maiuscolo, dove LD è un valore che il router cambia a ogni
+# accesso; i firmware vecchi la vogliono in base64. Si legge soltanto: nessuna impostazione del
+# router viene cambiata. Sta qui e non in un file a parte perché sysops.py arriva anche alle sonde
+# che si aggiornano dal pannello (l'elenco dei programmi aggiornabili è fisso).
+ZTE_FIELDS = (
+    "loginfo", "network_type", "network_provider", "signalbar", "ppp_status", "wan_ipaddr",
+    "simcard_roam", "modem_main_state", "wa_inner_version", "cr_version",
+    "rssi", "lte_rsrp", "lte_rsrq", "lte_snr", "lte_rssi", "lte_pci", "cell_id",
+    "lte_ca_pcell_band", "wan_active_band", "wan_lte_ca",
+    "Z5g_rsrp", "Z5g_rsrq", "Z5g_SINR", "Z5g_snr", "nr5g_action_band", "nr5g_pci", "nr5g_cell_id",
+    "realtime_tx_thrpt", "realtime_rx_thrpt", "realtime_tx_bytes", "realtime_rx_bytes", "realtime_time",
+    "monthly_tx_bytes", "monthly_rx_bytes", "monthly_time", "date_month",
+    "data_volume_limit_switch", "data_volume_limit_unit", "data_volume_limit_size",
+    "data_volume_alert_percent",
+)
+ZTE_COUNTERS = ("loginfo", "realtime_tx_bytes", "realtime_rx_bytes", "realtime_tx_thrpt", "realtime_rx_thrpt",
+                "monthly_tx_bytes", "monthly_rx_bytes")
+ZTE_LOGIN_RETRY = 900          # password rifiutata: si riprova solo dopo 15 minuti (il router blocca dopo pochi errori)
+ZTE_MAX_RESPONSE = 256 * 1024
+ZTE_RESULTS = {
+    "1": "accesso non riuscito",
+    "2": "il router accetta un accesso alla volta: chiudi la sua pagina web e riprova",
+    "3": "password non accettata dal router",
+    "5": "troppi tentativi sbagliati: il router ha bloccato l'accesso per qualche minuto",
+}
+
+
+class ZteError(Exception):
+    pass
+
+
+def _zte_num(v, lo, hi):
+    """Numero da un campo del router ("-95", "12.5", "" se assente), None se manca o è fuori limite."""
+    try:
+        x = float(str(v).strip().split()[0])
+    except (ValueError, IndexError):
+        return None
+    return round(x, 1) if lo <= x <= hi and x == x else None
+
+
+def _zte_int(v):
+    try:
+        x = int(float(str(v).strip()))
+    except ValueError:
+        return None
+    return x if 0 <= x < 1 << 62 else None
+
+
+def _zte_text(v, n=40):
+    return re.sub(r"[\x00-\x1f\x7f]", "", str(v or "")).strip()[:n]
+
+
+def zte_limit(data):
+    """Soglia del piano impostata nel router: {"kind": "data", "bytes": …} o {"kind": "time", "hours": …},
+    con la percentuale di avviso; None se il limite è spento o non leggibile.
+    data_volume_limit_size è «valore_unità» in MB: «20_1024» = 20 GB, «500_1» = 500 MB."""
+    if str(data.get("data_volume_limit_switch") or "") != "1":
+        return None
+    alert = _zte_num(data.get("data_volume_alert_percent"), 1, 100)
+    size = str(data.get("data_volume_limit_size") or "")
+    if str(data.get("data_volume_limit_unit") or "data") == "data":
+        parts = size.split("_")
+        try:
+            mb = float(parts[0]) * (float(parts[1]) if len(parts) > 1 and parts[1] else 1)
+        except ValueError:
+            return None
+        if not 0 < mb < 1e12:
+            return None
+        return {"kind": "data", "bytes": int(mb * 1024 * 1024), "alert_pct": alert}
+    hours = _zte_num(size, 0.01, 1e6)
+    return {"kind": "time", "hours": hours, "alert_pct": alert} if hours else None
+
+
+def zte_summary_from(data):
+    """Riepilogo per il server dai campi letti dal router (tutto facoltativo: firmware diversi
+    danno campi diversi, i mancanti restano None)."""
+    lte = {"rsrp": _zte_num(data.get("lte_rsrp"), -160, -20), "rsrq": _zte_num(data.get("lte_rsrq"), -40, 10),
+           "sinr": _zte_num(data.get("lte_snr"), -30, 60),
+           "rssi": _zte_num(data.get("lte_rssi") or data.get("rssi"), -130, 0),
+           "band": _zte_text(data.get("lte_ca_pcell_band") or data.get("wan_active_band"), 20),
+           "pci": _zte_text(data.get("lte_pci"), 10)}
+    nr = {"rsrp": _zte_num(data.get("Z5g_rsrp"), -160, -20), "rsrq": _zte_num(data.get("Z5g_rsrq"), -40, 10),
+          "sinr": _zte_num(data.get("Z5g_SINR") or data.get("Z5g_snr"), -30, 60),
+          "band": _zte_text(data.get("nr5g_action_band"), 20), "pci": _zte_text(data.get("nr5g_pci"), 10)}
+    ppp = str(data.get("ppp_status") or "")
+    rx, tx = _zte_int(data.get("realtime_rx_thrpt")), _zte_int(data.get("realtime_tx_thrpt"))
+    out = {
+        "ok": True,
+        "firmware": _zte_text(data.get("wa_inner_version") or data.get("cr_version"), 60),
+        "operator": _zte_text(data.get("network_provider")),
+        "network": _zte_text(data.get("network_type"), 20),
+        "connected": ("connected" in ppp and "disconnect" not in ppp) if ppp else None,
+        "ip": _zte_text(data.get("wan_ipaddr"), 64),
+        "roaming": str(data.get("simcard_roam") or "").lower() in ("roaming", "international", "1"),
+        "bars": _zte_num(data.get("signalbar"), 0, 5),
+        "cell": _zte_text(data.get("nr5g_cell_id") or data.get("cell_id"), 20),
+        "ca": _zte_text(data.get("wan_lte_ca"), 20),
+        "lte": {k: v for k, v in lte.items() if v not in (None, "")},
+        "nr": {k: v for k, v in nr.items() if v not in (None, "")},
+        "rate_down": rx * 8 if rx is not None else None, "rate_up": tx * 8 if tx is not None else None,
+        "connection_uptime": _zte_int(data.get("realtime_time")),
+        "month_down": _zte_int(data.get("monthly_rx_bytes")), "month_up": _zte_int(data.get("monthly_tx_bytes")),
+        "month_time": _zte_int(data.get("monthly_time")),
+        "limit": zte_limit(data),
+    }
+    return out
+
+
+class ZteRouter:
+    """Una sessione con il router (cookie dell'accesso), usata dal riepilogo e dal campionatore
+    del traffico: una richiesta alla volta."""
+
+    def __init__(self, host, password, timeout=8, opener=None):
+        import http.cookiejar
+        import urllib.request
+        self.host, self.password, self.timeout = str(host), str(password or ""), timeout
+        self.lock = threading.Lock()
+        self.opener = opener or urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), _NoRedirect())
+        self.variant = None              # modo della password che il router ha accettato: sha o b64
+        self.bad_until = 0.0             # dopo una password rifiutata, niente tentativi fino a qui
+        self.login_error = None
+
+    def _base(self):
+        import ipaddress
+        h = self.host
+        try:
+            return f"http://[{h}]" if ipaddress.ip_address(h).version == 6 else f"http://{h}"
+        except ValueError:
+            return f"http://{h}"            # nome o indirizzo IPv4 (eventualmente con la porta)
+
+    def _open(self, req):
+        with self.opener.open(req, timeout=self.timeout) as r:
+            body = r.read(ZTE_MAX_RESPONSE + 1)
+        if len(body) > ZTE_MAX_RESPONSE:
+            raise ZteError("risposta del router troppo grande")
+        try:
+            data = json.loads(body.decode("utf-8", "replace") or "{}")
+        except ValueError:
+            raise ZteError("il router non risponde come un ZTE (pagina goform assente)") from None
+        if not isinstance(data, dict):
+            raise ZteError("risposta del router non valida")
+        return data
+
+    def _headers(self):
+        return {"Referer": self._base() + "/index.html", "X-Requested-With": "XMLHttpRequest",
+                "User-Agent": "netmon"}
+
+    def get(self, fields):
+        import urllib.parse
+        import urllib.request
+        q = urllib.parse.urlencode({"isTest": "false", "cmd": ",".join(fields), "multi_data": "1",
+                                    "_": str(int(time.time() * 1000))})
+        return self._open(urllib.request.Request(self._base() + "/goform/goform_get_cmd_process?" + q,
+                                                 headers=self._headers()))
+
+    def post(self, form):
+        import urllib.parse
+        import urllib.request
+        body = urllib.parse.urlencode(form).encode()
+        h = {**self._headers(), "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"}
+        return self._open(urllib.request.Request(self._base() + "/goform/goform_set_cmd_process",
+                                                 data=body, headers=h, method="POST"))
+
+    def login(self):
+        """Accesso. Prima il modo dei firmware recenti (SHA256 con LD), poi base64; ricorda quello
+        accettato. Una password rifiutata blocca i tentativi per ZTE_LOGIN_RETRY secondi."""
+        if time.monotonic() < self.bad_until:
+            raise ZteError(self.login_error or ZTE_RESULTS["3"])
+        ld = _zte_text(self.get(["LD"]).get("LD"), 128).upper()
+        modes = [self.variant] if self.variant else (["sha", "b64"] if ld else ["b64"])
+        last = "3"
+        for mode in modes:
+            if mode == "sha":
+                if not ld:
+                    continue
+                first = hashlib.sha256(self.password.encode()).hexdigest().upper()
+                pw = hashlib.sha256((first + ld).encode()).hexdigest().upper()
+            else:
+                pw = base64.b64encode(self.password.encode()).decode()
+            last = str(self.post({"isTest": "false", "goformId": "LOGIN", "password": pw}).get("result", ""))
+            if last in ("0", "4"):
+                self.variant, self.login_error = mode, None
+                return
+            if last != "3":
+                break                     # non è la password: inutile provare l'altro modo
+        self.login_error = ZTE_RESULTS.get(last, f"accesso rifiutato dal router (risposta {last or 'vuota'})")
+        if last in ("3", "5"):
+            self.bad_until = time.monotonic() + ZTE_LOGIN_RETRY
+        raise ZteError(self.login_error)
+
+    @staticmethod
+    def _authed(data):
+        if data.get("loginfo") == "ok":
+            return True
+        # firmware che non dicono se l'accesso c'è: bastano i campi che senza accesso restano vuoti
+        return not data.get("loginfo") and any(data.get(k) not in (None, "")
+                                               for k in ("monthly_rx_bytes", "lte_rsrp", "Z5g_rsrp"))
+
+    def read(self, fields):
+        """Campi del router; se servono e c'è la password, fa l'accesso e rilegge."""
+        with self.lock:
+            data = self.get(fields)
+            if self._authed(data) or not self.password:
+                return data, None
+            try:
+                self.login()
+            except ZteError as exc:
+                return data, str(exc)
+            return self.get(fields), None
+
+    def summary(self):
+        data, err = self.read(ZTE_FIELDS)
+        out = zte_summary_from(data)
+        if err:
+            out["login_error"] = err
+        elif not self.password and not self._authed(data):
+            out["login_error"] = "senza password il router dà solo pochi dati: indicala nella pagina della sonda"
+        return out
+
+    def counters(self):
+        """(istante, byte inviati, byte ricevuti, velocità di invio e ricezione in byte/s) per il traffico."""
+        data, _ = self.read(ZTE_COUNTERS)
+        return (time.time(), _zte_int(data.get("realtime_tx_bytes")), _zte_int(data.get("realtime_rx_bytes")),
+                _zte_int(data.get("realtime_tx_thrpt")), _zte_int(data.get("realtime_rx_thrpt")))
+
+
+def _NoRedirect():
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None                   # il router non porta altrove la password
+    return NoRedirect()
+
+
+def zte_network(n):
+    """Tipo di rete come lo scrive il router (ENDC, SA, LTE…) in parole note, come nel pannello."""
+    k = re.sub(r"[^A-Z0-9]", "", str(n or "").upper())
+    if not k:
+        return ""
+    if "ENDC" in k or "NSA" in k:
+        return "5G NSA"
+    if k.endswith("SA") or "NR5G" in k or k == "NR" or "5G" in k:
+        return "5G SA"
+    if "LTE" in k or "4G" in k:
+        return "4G"
+    if any(x in k for x in ("WCDMA", "UMTS", "HSPA", "3G")):
+        return "3G"
+    return str(n)
+
+
+def zte_test(host, password):
+    """Prova dalla pagina locale: accesso e un piccolo riepilogo, oppure il motivo dell'errore."""
+    try:
+        s = ZteRouter(host, password).summary()
+    except ZteError as exc:
+        return {"ok": False, "error": str(exc)}
+    except OSError as exc:
+        reason = getattr(exc, "reason", exc)
+        return {"ok": False, "error": f"router non raggiungibile a questo indirizzo ({_zte_text(reason, 80)})"}
+    if s.get("login_error"):
+        return {"ok": False, "error": s["login_error"]}
+    sig = s.get("nr") or s.get("lte") or {}
+    return {"ok": True, "network": zte_network(s.get("network")), "operator": s.get("operator"), "firmware": s.get("firmware"),
+            "rsrp": sig.get("rsrp"), "sinr": sig.get("sinr")}

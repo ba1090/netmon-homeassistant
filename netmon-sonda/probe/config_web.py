@@ -16,7 +16,7 @@
 
 Dipendenze: python3-yaml (già installato per la sonda).
 """
-__version__ = "1.1.20261127-220041"
+__version__ = "1.1.20261201-145824"
 import base64
 import hmac
 import ipaddress
@@ -48,7 +48,7 @@ WEB_PW_BAD = re.compile(r'[\s"\'\\$]')
 EXTRA_HOSTS = {h.strip().lower() for h in os.getenv("WEB_ALLOWED_HOSTS", "").split(",") if h.strip()}
 # Suffissi dei nomi locali (mDNS, FRITZ!Box, router): non registrabili su Internet da un estraneo
 LOCAL_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box")
-SECRET_FIELDS = ("token", "fritz_password")
+SECRET_FIELDS = ("token", "fritz_password", "zte_password")
 MASK = "••••••••"                 # al posto dei segreti nella pagina (finché non si preme "Mostra")
 CSP_TEMPLATE = ("default-src 'self'; script-src 'self'{scripts}; "
                 "style-src 'self' 'unsafe-inline'; "
@@ -180,7 +180,8 @@ log = logging.getLogger("config-web")
 
 # Valori usati quando config.yaml non contiene ancora la voce (stessi della sonda)
 DEFAULTS = {"config_rev": 0, "config_poll": 60, "traffic_interval": 30, "ping_parallel": 2, "fritz_enabled": False, "fritz_host": "",
-            "fritz_user": "", "fritz_password": "", "fritz_more": [], "fritz_max": 4, "devices_max": 30, "interval": 60, "ping_count": 2, "ping_timeout": 1, "fail_threshold": 3,
+            "fritz_user": "", "fritz_password": "", "fritz_more": [], "fritz_max": 4,
+            "zte_enabled": False, "zte_host": "", "zte_password": "", "devices_max": 30, "interval": 60, "ping_count": 2, "ping_timeout": 1, "fail_threshold": 3,
             "alert_mode": "fisso", "stale_factor": 1.5, "offline_factor": 3,
             "stale_seconds": 120, "offline_seconds": 240, "net_reboot": 30, "net_reboot_max": 1,
             "net_reboot_lan": True}
@@ -333,6 +334,10 @@ def validate(data, current=None):
         "fritz_host": str(data.get("fritz_host", base.get("fritz_host", ""))).strip(),
         "fritz_user": str(data.get("fritz_user", base.get("fritz_user", ""))).strip(),
         "fritz_password": str(data.get("fritz_password", base.get("fritz_password", ""))),
+        # router 4G/5G ZTE (MC7010 e simili): solo indirizzo e password, restano sulla sonda
+        "zte_enabled": bool(data.get("zte_enabled", base.get("zte_enabled", False))),
+        "zte_host": str(data.get("zte_host", base.get("zte_host", ""))).strip(),
+        "zte_password": str(data.get("zte_password", base.get("zte_password", ""))),
         # Non è un campo della pagina: arriva dal server insieme alla configurazione
         "fritz_max": max(0, min(8, int(FRITZ_MAX if base.get("fritz_max") in (None, "") else base["fritz_max"]))),
         # Anche questo arriva dal server: quanti dispositivi può controllare la sonda
@@ -345,6 +350,8 @@ def validate(data, current=None):
     }
     if cfg["fritz_enabled"] and not valid_host(cfg["fritz_host"]):
         errors.append("Indica l'indirizzo del FRITZ!Box (es. 192.168.178.1).")
+    if cfg["zte_enabled"] and not valid_host(cfg["zte_host"]):
+        errors.append("Indica l'indirizzo del router ZTE (es. 192.168.0.1).")
     cfg["fritz_more"] = clean_fritz_more(data.get("fritz_more", base.get("fritz_more")), base, errors)
     for key, label in NUMERIC_LABELS.items():
         raw = str(data.get(key, "")).strip()
@@ -918,6 +925,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(test_fritz(host, str(data.get("fritz_user", "")).strip(),
                                       str(data.get("fritz_password", ""))))
 
+        elif self.path == "/api/test-zte":
+            host = str(data.get("zte_host", "")).strip()
+            if not valid_host(host):
+                return self.send_json({"ok": False, "error": "Indirizzo non valido"})
+            try:
+                current = read_config()
+            except (OSError, yaml.YAMLError):
+                current = {}
+            data = unmask(data, current, ("zte_password",))
+            self.send_json(sysops.zte_test(host, str(data.get("zte_password", ""))))
+
         elif self.path == "/api/test-server":
             url = str(data.get("server_url", "")).strip()
             if not re.match(r"^https?://\S+$", url):
@@ -1170,8 +1188,9 @@ select.pill:hover{border-color:var(--muted)}
     <div class="result" id="server-result" role="status"></div>
   </section>
 
-  <section aria-labelledby="h-fritz">
-    <h2 id="h-fritz">FRITZ!Box</h2>
+  <section aria-labelledby="h-router">
+    <h2 id="h-router">Router</h2>
+    <h3 class="subhead">FRITZ!Box</h3>
     <p class="hint">Facoltativo. Le credenziali restano sulla sonda.</p>
     <label class="switch"><input type="checkbox" id="fritz_enabled"> Collega il FRITZ!Box</label>
     <div id="fritz-fields">
@@ -1194,7 +1213,7 @@ select.pill:hover{border-color:var(--muted)}
       <div class="result" id="fritz-result" role="status"></div>
     </div>
 
-    <h3 class="subhead">Altri FRITZ!Box</h3>
+    <h3 class="subhead">Altri FRITZ!</h3>
     <p class="hint">Un ripetitore o un secondo FRITZ!Box nella stessa casa: <b>solo Wi-Fi</b>, cioè i client
       collegati alle sue reti. Oppure un FRITZ!Box in un altro posto che la sonda raggiunge, per esempio con la
       VPN tra i due FRITZ: <b>principale</b>, cioè Internet, traffico, ospiti e dispositivi.
@@ -1228,6 +1247,27 @@ select.pill:hover{border-color:var(--muted)}
         <div class="result f-result" role="status"></div>
       </div>
     </template>
+
+    <h3 class="subhead">Router 4G/5G ZTE</h3>
+    <p class="hint">Facoltativo. Per un router ZTE con SIM (MC7010, MC801A e simili): segnale, traffico e
+      consumo del mese rispetto alla soglia impostata nel router. La sonda legge soltanto, non cambia nulla nel
+      router. La password è quella della pagina web del router e resta sulla sonda.</p>
+    <label class="switch"><input type="checkbox" id="zte_enabled"> Collega il router ZTE</label>
+    <div id="zte-fields">
+      <div class="field">
+        <label for="zte_host">Indirizzo del router</label>
+        <input id="zte_host" class="mono" placeholder="192.168.0.1" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="row">
+        <div>
+          <label for="zte_password">Password</label>
+          <input id="zte_password" type="password" autocomplete="off">
+        </div>
+        <button type="button" id="show-zte">Mostra</button>
+      </div>
+      <div class="panel-actions"><button type="button" id="test-zte">Prova collegamento</button></div>
+      <div class="result" id="zte-result" role="status"></div>
+    </div>
   </section>
 
   <section aria-labelledby="h-dev">
@@ -1365,7 +1405,7 @@ select.pill:hover{border-color:var(--muted)}
 const $ = s => document.querySelector(s);
 const ports = $("#ports"), tpl = $("#port-tpl"), msg = $("#msg"), saveBtn = $("#save");
 const FIELDS = ["probe_name", "server_url", "token", "config_poll",
-                "fritz_host", "fritz_user", "fritz_password"];
+                "fritz_host", "fritz_user", "fritz_password", "zte_host", "zte_password"];
 let dirty = false;
 
 function setMsg(text, cls = "") { msg.className = cls; msg.textContent = text; }
@@ -1429,6 +1469,8 @@ async function load() {
   privacyLink(data.server_url);
   $("#fritz_enabled").checked = !!data.fritz_enabled;
   $("#fritz-fields").hidden = !data.fritz_enabled;
+  $("#zte_enabled").checked = !!data.zte_enabled;
+  $("#zte-fields").hidden = !data.zte_enabled;
   fmore.innerHTML = "";
   (data.fritz_more || []).forEach(b => addFritz(b));
   FRITZ_MAX = Number(data.fritz_max ?? 4);
@@ -1453,6 +1495,7 @@ async function load() {
 async function save() {
   const body = Object.fromEntries(FIELDS.map(f => [f, $("#" + f).value]));
   body.fritz_enabled = $("#fritz_enabled").checked;
+  body.zte_enabled = $("#zte_enabled").checked;
   body.fritz_more = fritzMore();
   body.devices = [...ports.querySelectorAll(".port")].map(p => ({
     name: p.querySelector(".name").value, host: p.querySelector(".host").value }));
@@ -1503,6 +1546,23 @@ $("#test-fritz").onclick = async () => {
   out.textContent = data.ok
     ? `Collegato: ${data.model || "FRITZ!Box"}${data.firmware ? " · FRITZ!OS " + data.firmware : ""}`
       + (data.external_ip ? ` · IP pubblico ${data.external_ip}` : "")
+    : "Collegamento non riuscito: " + (data.error || "errore sconosciuto");
+};
+
+$("#zte_enabled").onchange = e => { $("#zte-fields").hidden = !e.target.checked; markDirty(); };
+$("#show-zte").onclick = async e => {
+  const t = $("#zte_password"), show = t.type === "password";
+  if (show) await reveal("zte_password");
+  t.type = show ? "text" : "password"; e.target.textContent = show ? "Nascondi" : "Mostra";
+};
+$("#test-zte").onclick = async () => {
+  const out = $("#zte-result");
+  out.className = "result"; out.textContent = "Collegamento in corso…";
+  const { data } = await api("/api/test-zte", { zte_host: $("#zte_host").value, zte_password: $("#zte_password").value });
+  out.className = "result " + (data.ok ? "ok" : "bad");
+  out.textContent = data.ok
+    ? "Collegato: " + [data.operator, data.network, data.rsrp != null && "RSRP " + data.rsrp + " dBm",
+                       data.sinr != null && "SINR " + data.sinr + " dB"].filter(Boolean).join(" · ")
     : "Collegamento non riuscito: " + (data.error || "errore sconosciuto");
 };
 
@@ -1785,7 +1845,9 @@ function setNav(open, remember = true) {
   $("#navtoggle").setAttribute("aria-expanded", String(open));
   if (remember) { try { localStorage.setItem("netprobe.nav", open ? "1" : "0"); } catch {} }
 }
+const SECTION_ALIASES = { "fritz-box": "router" };   // indirizzi salvati prima del cambio di nome
 function showSection(key, push = true) {
+  key = SECTION_ALIASES[key] || key;
   const cur = SECTIONS.find(x => x.key === key && !x.btn.hidden) || SECTIONS[0];   // nascoste: non si aprono
   SECTIONS.forEach(x => {
     x.sec.hidden = x !== cur;
@@ -2704,6 +2766,46 @@ TRANSLATIONS = {
     "È la password che il browser chiede quando apri la pagina della sonda: la stessa scelta all'installazione. Cambiandola qui non serve riavviare nulla: al prossimo aggiornamento della pagina il browser chiederà quella nuova (almeno 8 caratteri, senza spazi, virgolette, \\ e $ — li legge systemd).": "C'est le mot de passe que le navigateur demande quand tu ouvres la page de la sonde : le même que celui choisi à l'installation. Le changer ici ne nécessite aucun redémarrage : au prochain rechargement, le navigateur demandera le nouveau (au moins 8 caractères, sans espaces, guillemets, \\ ni $ — systemd les lit).",
 },
 }
+
+# Router 4G/5G ZTE (MC7010 e simili)
+ZTE_TEXTS = {
+    "Router": ("Router", "Router", "Routeur"),
+    "Altri FRITZ!": ("Other FRITZ!", "Weitere FRITZ!", "Autres FRITZ!"),
+    "Router 4G/5G ZTE": ("ZTE 4G/5G router", "ZTE-4G/5G-Router", "Routeur 4G/5G ZTE"),
+    "Facoltativo. Per un router ZTE con SIM (MC7010, MC801A e simili): segnale, traffico e consumo del mese rispetto alla soglia impostata nel router. La sonda legge soltanto, non cambia nulla nel router. La password è quella della pagina web del router e resta sulla sonda.":
+        ("Optional. For a ZTE router with a SIM (MC7010, MC801A and similar): signal, traffic and this month's usage against the limit set in the router. The probe only reads, it changes nothing in the router. The password is the one of the router's web page and stays on the probe.",
+         "Optional. Für einen ZTE-Router mit SIM (MC7010, MC801A und ähnliche): Signal, Verkehr und Monatsverbrauch im Vergleich zum im Router eingestellten Limit. Die Sonde liest nur, sie ändert nichts am Router. Das Passwort ist das der Weboberfläche des Routers und bleibt auf der Sonde.",
+         "Facultatif. Pour un routeur ZTE avec SIM (MC7010, MC801A et similaires) : signal, trafic et consommation du mois par rapport à la limite définie dans le routeur. La sonde lit seulement, elle ne change rien dans le routeur. Le mot de passe est celui de la page web du routeur et reste sur la sonde."),
+    "Collega il router ZTE": ("Connect the ZTE router", "ZTE-Router verbinden", "Connecter le routeur ZTE"),
+    "Indirizzo del router": ("Router address", "Adresse des Routers", "Adresse du routeur"),
+    "Indica l'indirizzo del router ZTE (es. 192.168.0.1).": ("Enter the address of the ZTE router (e.g. 192.168.0.1).",
+                                                             "Gib die Adresse des ZTE-Routers an (z. B. 192.168.0.1).",
+                                                             "Indique l'adresse du routeur ZTE (ex. 192.168.0.1)."),
+    "password non accettata dal router": ("password not accepted by the router", "Passwort vom Router nicht akzeptiert",
+                                          "mot de passe refusé par le routeur"),
+    "il router non risponde come un ZTE (pagina goform assente)": ("the router does not answer like a ZTE (no goform page)",
+                                                                   "der Router antwortet nicht wie ein ZTE (keine goform-Seite)",
+                                                                   "le routeur ne répond pas comme un ZTE (pas de page goform)"),
+    "router non raggiungibile a questo indirizzo ({0})": ("router not reachable at this address ({0})",
+                                                         "Router unter dieser Adresse nicht erreichbar ({0})",
+                                                         "routeur injoignable à cette adresse ({0})"),
+    "il router accetta un accesso alla volta: chiudi la sua pagina web e riprova":
+        ("the router accepts one login at a time: close its web page and try again",
+         "der Router erlaubt nur eine Anmeldung gleichzeitig: schließe seine Weboberfläche und versuche es erneut",
+         "le routeur n'accepte qu'une connexion à la fois : ferme sa page web et réessaie"),
+    "troppi tentativi sbagliati: il router ha bloccato l'accesso per qualche minuto":
+        ("too many wrong attempts: the router has blocked logins for a few minutes",
+         "zu viele Fehlversuche: der Router hat die Anmeldung für einige Minuten gesperrt",
+         "trop de tentatives erronées : le routeur a bloqué l'accès pendant quelques minutes"),
+    "senza password il router dà solo pochi dati: indicala nella pagina della sonda":
+        ("without a password the router gives only a little data: enter it on the probe's page",
+         "ohne Passwort liefert der Router nur wenige Daten: gib es auf der Seite der Sonde an",
+         "sans mot de passe le routeur ne donne que peu de données : indique-le sur la page de la sonde"),
+}
+for _it, _tr in ZTE_TEXTS.items():
+    for _lang, _text in zip(("en", "de", "fr"), _tr):
+        TRANSLATIONS[_lang].setdefault(_it, _text)
+del _it, _tr, _lang, _text
 
 # Limiti dell'account in totale (condivisi tra le sonde)
 for _it, _tr in {

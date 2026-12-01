@@ -54,7 +54,8 @@ scrivi l'indirizzo (di solito `192.168.0.1`) e la password della pagina web del 
 collegamento* e salva. La password resta nella sonda, dentro Home Assistant, e non passa dal server; la
 sonda legge soltanto, non cambia niente nel router.
 
-Nella pagina di stato, in *Stato rete*, compare il riquadro **Router ZTE**: operatore, tipo di rete (5G SA,
+Nella pagina di stato, in *Stato rete › Router* (insieme ai riquadri dei FRITZ!Box), compare il riquadro
+**Router ZTE**: operatore, tipo di rete (5G SA,
 5G NSA, 4G), tacche, RSRP, SINR, RSRQ e banda, velocità del momento e consumo del mese con la barra
 rispetto alla soglia (quella del router o una in GB scelta in *Impostazioni → Notifiche*), con l'avviso
 *[TRAFFICO]* quando la si raggiunge e quando la si supera. Molti router ZTE accettano un accesso alla volta:

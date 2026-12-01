@@ -44,7 +44,7 @@
 <section class="page cover">
   <img src="../img/logo.png" alt="NetMon">
   <h1>Installare la sonda NetMon<br>su Home Assistant</h1>
-  <p class="sub">Guida passo passo, con le schermate · versione 1.1.20261201-145824</p>
+  <p class="sub">Guida passo passo, con le schermate · versione 1.1.20261201-223415</p>
   <div class="box">
     <p>La sonda di NetMon gira dentro Home Assistant come <b>app</b> (add-on), al posto del Raspberry Pi: fa i ping
       ai dispositivi di casa, legge il FRITZ!Box (anche l'elenco dei dispositivi in rete) o il router 4G/5G ZTE, fa gli speedtest (anche
@@ -75,7 +75,7 @@
     <tr><td>Home Assistant</td><td>aggiungi il repository, installi, configuri e avvii l'app NetMon sonda (passi 3–8)</td></tr>
     <tr><td>Pagina di stato o pagina locale</td><td>aggiungi i dispositivi da controllare (passi 9–10)</td></tr>
     <tr><td>Pagina locale, sezione <i>Router</i></td><td>colleghi il router 4G/5G ZTE, se ce l'hai (passo 12, facoltativo)</td></tr>
-    <tr><td>Pagina di stato, <i>Stato rete › FRITZ!Box</i></td><td>vedi tutti i dispositivi della rete e metti sotto
+    <tr><td>Pagina di stato, <i>Stato rete › Router</i></td><td>vedi tutti i dispositivi della rete e metti sotto
       controllo quelli che ti servono con <b>+ Monitora</b> (passo 11, facoltativo)</td></tr>
   </table>
 </section>
@@ -196,7 +196,7 @@
 <section class="page">
   <h2><span class="num">11</span> Dispositivi in rete dal FRITZ!Box</h2>
   <p>Se la sonda legge il tuo FRITZ!Box (lo configuri nella pagina locale, passo 9), nella pagina di stato apri
-    <b>Stato rete › FRITZ!Box</b>: sotto i riquadri del FRITZ!Box c'è l'elenco <b>Dispositivi in rete</b>, con tutti i
+    <b>Stato rete › Router</b>: sotto i riquadri del FRITZ!Box c'è l'elenco <b>Dispositivi in rete</b>, con tutti i
     dispositivi che il FRITZ!Box conosce.</p>
   <ul>
     <li>per ognuno vedi <b>nome</b>, <b>IP</b>, <b>collegamento</b> (cavo con la porta LAN, oppure Wi-Fi con la banda e il
@@ -209,7 +209,7 @@
   <p>L'elenco si aggiorna ogni 5 minuti e si nasconde da <i>Visualizzazione → Riquadro FRITZ!Box → Dispositivi in rete</i>.
     Gli indirizzi MAC restano sulla sonda dentro Home Assistant: al server arrivano solo nome, IP e collegamento.</p>
   <figure><img src="../img/11-netmon-dispositivi-in-rete.png" alt="">
-    <figcaption><span class="tag vera">schermata vera</span>Stato rete › FRITZ!Box → Dispositivi in rete (dati di un server di prova)</figcaption></figure>
+    <figcaption><span class="tag vera">schermata vera</span>Stato rete › Router → Dispositivi in rete (dati di un server di prova)</figcaption></figure>
 </section>
 
 <section class="page">
@@ -222,7 +222,7 @@
       ZTE</i>, scrivi l'indirizzo (di solito <code>192.168.0.1</code>) e la <b>password della pagina web del router</b>,
       premi <b>Prova collegamento</b> e salva. La password resta nella sonda, dentro Home Assistant, e non passa dal
       server; la sonda legge soltanto, non cambia niente nel router;</li>
-    <li>nella <b>pagina di stato</b>, in <i>Stato rete</i>, compare il riquadro <b>Router ZTE</b>: operatore, tipo di rete
+    <li>nella <b>pagina di stato</b>, in <i>Stato rete › Router</i>, insieme ai riquadri dei FRITZ!Box, compare il riquadro <b>Router ZTE</b>: operatore, tipo di rete
       (5G SA, 5G NSA, 4G), tacche, RSRP, SINR, RSRQ e banda, velocità del momento, IP e cella;</li>
     <li><b>Questo mese</b>: dati scaricati e caricati e la barra del consumo rispetto alla <b>soglia mensile</b>, quella del
       router oppure una in GB scelta in <i>Impostazioni → Notifiche → Router 4G/5G ZTE</i>. Quando la raggiungi e quando

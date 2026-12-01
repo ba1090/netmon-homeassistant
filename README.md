@@ -5,7 +5,7 @@ Home Assistant:
 
 | | Cosa fa | Come si installa |
 |---|---|---|
-| **NetMon sonda** (app/add-on) | la **sonda** gira dentro Home Assistant, al posto del Raspberry Pi: ping ai dispositivi, FRITZ!Box, speedtest e controlli delle porte, inviati al tuo server NetMon | *Impostazioni → App → Archivio delle app → Repository* · guida: [netmon-sonda/DOCS.md](netmon-sonda/DOCS.md) |
+| **NetMon sonda** (app/add-on) | la **sonda** gira dentro Home Assistant, al posto del Raspberry Pi: ping ai dispositivi, FRITZ!Box o router 4G/5G ZTE, speedtest e controlli delle porte, inviati al tuo server NetMon | *Impostazioni → App → Archivio delle app → Repository* · guida: [netmon-sonda/DOCS.md](netmon-sonda/DOCS.md) |
 | **NetMon** (integrazione) | porta in Home Assistant lo **stato** di tutte le tue sonde e dei dispositivi, come entità per automazioni e dashboard | HACS → *Repository personalizzati* · guida: [HOME-ASSISTANT.md](HOME-ASSISTANT.md) |
 
 Servono un server NetMon già installato e un account. Le due parti sono indipendenti: puoi usarne una
@@ -62,7 +62,8 @@ avvio. La riga «Primo invio al server riuscito» vuol dire che la sonda è coll
 **9. Aggiungi i dispositivi.** Puoi farlo dalla pagina di stato di NetMon (*Stato rete › Monitor
 dispositivi*, pulsante **Modifica ▾** accanto al nome della sonda), oppure dalla pagina locale
 della sonda: pulsante *Apri interfaccia web*, o `http://homeassistant.local:8080` con la password
-del punto 8. Dalla pagina locale si configura anche il FRITZ!Box.
+del punto 8. Dalla pagina locale, sezione **Router**, si collegano anche il FRITZ!Box e il router 4G/5G ZTE
+(MC7010 e simili: segnale, traffico e consumo del mese rispetto alla soglia).
 
 ![Pagina locale](docs/img/09-pagina-locale-sonda.png)
 

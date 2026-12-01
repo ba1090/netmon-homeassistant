@@ -1,7 +1,8 @@
 # NetMon sonda
 
 La sonda di netmon dentro Home Assistant, al posto del Raspberry Pi. È lo stesso programma della
-sonda (`probe.py` e la pagina locale): fa i ping ai dispositivi di casa, legge il FRITZ!Box, fa gli
+sonda (`probe.py` e la pagina locale): fa i ping ai dispositivi di casa, legge il FRITZ!Box o il router
+4G/5G ZTE, fa gli
 speedtest e i controlli delle porte chiesti dalla pagina di stato (per i dispositivi scelti anche
 quando il ping fallisce) e manda tutto al tuo server
 NetMon. Avvisi, storico e pagina di stato restano sul server come sempre.
@@ -41,7 +42,24 @@ altri dispositivi si aggiungono come per il Raspberry:
   nome della sonda), oppure
 - dalla **pagina locale** della sonda: pulsante *Apri interfaccia web* dell'add-on, oppure
   `http://IP-DI-HOME-ASSISTANT:8080` (anche `http://homeassistant.local:8080`). Chiede la password
-  del punto 5. Da qui si configura anche il FRITZ!Box.
+  del punto 5. Da qui, nella sezione **Router**, si collegano anche il FRITZ!Box (e gli *Altri FRITZ!*) e il
+  router 4G/5G ZTE.
+
+### Router 4G/5G ZTE (facoltativo)
+
+Se la casa va su Internet con un router ZTE con SIM (**MC7010**, MC801A e simili), la sonda ne legge
+**segnale**, **traffico** e **consumo del mese** rispetto alla soglia. Home Assistant deve essere nella rete
+del router. Nella pagina locale, sezione **Router** → *Router 4G/5G ZTE*: spunta *Collega il router ZTE*,
+scrivi l'indirizzo (di solito `192.168.0.1`) e la password della pagina web del router, premi *Prova
+collegamento* e salva. La password resta nella sonda, dentro Home Assistant, e non passa dal server; la
+sonda legge soltanto, non cambia niente nel router.
+
+Nella pagina di stato, in *Stato rete*, compare il riquadro **Router ZTE**: operatore, tipo di rete (5G SA,
+5G NSA, 4G), tacche, RSRP, SINR, RSRQ e banda, velocità del momento e consumo del mese con la barra
+rispetto alla soglia (quella del router o una in GB scelta in *Impostazioni → Notifiche*), con l'avviso
+*[TRAFFICO]* quando la si raggiunge e quando la si supera. Molti router ZTE accettano un accesso alla volta:
+se la pagina web del router chiede di nuovo la password mentre la sonda è collegata, chiudila e la sonda
+riprende da sola.
 
 ## Differenze rispetto al Raspberry
 

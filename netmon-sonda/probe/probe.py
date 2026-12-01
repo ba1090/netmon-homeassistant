@@ -8,7 +8,7 @@ con cache, buffer letto e scritto a pezzi.
 Dipendenze (Debian, Raspberry Pi OS e simili): sudo apt install python3-yaml
 (fritzconnection, facoltativa, solo per il FRITZ!Box)
 """
-__version__ = "1.1.20261201-223415"
+__version__ = "1.1.20261201-230619"
 import http.client
 import fcntl
 import ipaddress
@@ -569,6 +569,7 @@ def load_config():
     cfg.setdefault("zte_enabled", False)     # router 4G/5G ZTE (MC7010 e simili): vedi zte_router()
     cfg.setdefault("zte_host", "")
     cfg.setdefault("zte_password", "")
+    cfg.setdefault("zte_user", "")           # vuoto: la sonda prova senza utente e con «admin»
     cfg.setdefault("devices_max", 30)        # dispositivi controllabili (lo decide l'amministratore)
     cfg.setdefault("traffic_interval", 30)
     cfg.setdefault("ping_parallel", 2)       # ping contemporanei (1 = uno alla volta)   # secondi tra due campioni di traffico (0 = disattivato)
@@ -1640,7 +1641,7 @@ def zte_router(cfg):
     """Sessione con il router ZTE della configurazione (la stessa per riepilogo e traffico), o None."""
     if not cfg.get("zte_enabled") or not valid_host(cfg.get("zte_host") or ""):
         return None
-    key = (str(cfg["zte_host"]), str(cfg.get("zte_password") or ""))
+    key = (str(cfg["zte_host"]), str(cfg.get("zte_password") or ""), str(cfg.get("zte_user") or ""))
     with _zte_lock:
         if _zte["key"] != key:
             _zte["key"], _zte["router"] = key, sysops.ZteRouter(*key)

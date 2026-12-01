@@ -16,7 +16,7 @@
 
 Dipendenze: python3-yaml (già installato per la sonda).
 """
-__version__ = "1.1.20261201-223415"
+__version__ = "1.1.20261201-230619"
 import base64
 import hmac
 import ipaddress
@@ -181,7 +181,7 @@ log = logging.getLogger("config-web")
 # Valori usati quando config.yaml non contiene ancora la voce (stessi della sonda)
 DEFAULTS = {"config_rev": 0, "config_poll": 60, "traffic_interval": 30, "ping_parallel": 2, "fritz_enabled": False, "fritz_host": "",
             "fritz_user": "", "fritz_password": "", "fritz_more": [], "fritz_max": 4,
-            "zte_enabled": False, "zte_host": "", "zte_password": "", "devices_max": 30, "interval": 60, "ping_count": 2, "ping_timeout": 1, "fail_threshold": 3,
+            "zte_enabled": False, "zte_host": "", "zte_user": "", "zte_password": "", "devices_max": 30, "interval": 60, "ping_count": 2, "ping_timeout": 1, "fail_threshold": 3,
             "alert_mode": "fisso", "stale_factor": 1.5, "offline_factor": 3,
             "stale_seconds": 120, "offline_seconds": 240, "net_reboot": 30, "net_reboot_max": 1,
             "net_reboot_lan": True}
@@ -337,6 +337,7 @@ def validate(data, current=None):
         # router 4G/5G ZTE (MC7010 e simili): solo indirizzo e password, restano sulla sonda
         "zte_enabled": bool(data.get("zte_enabled", base.get("zte_enabled", False))),
         "zte_host": str(data.get("zte_host", base.get("zte_host", ""))).strip(),
+        "zte_user": str(data.get("zte_user", base.get("zte_user", ""))).strip()[:64],
         "zte_password": str(data.get("zte_password", base.get("zte_password", ""))),
         # Non è un campo della pagina: arriva dal server insieme alla configurazione
         "fritz_max": max(0, min(8, int(FRITZ_MAX if base.get("fritz_max") in (None, "") else base["fritz_max"]))),
@@ -934,7 +935,8 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, yaml.YAMLError):
                 current = {}
             data = unmask(data, current, ("zte_password",))
-            self.send_json(sysops.zte_test(host, str(data.get("zte_password", ""))))
+            self.send_json(sysops.zte_test(host, str(data.get("zte_password", "")),
+                                           str(data.get("zte_user", "")).strip()[:64]))
 
         elif self.path == "/api/test-server":
             url = str(data.get("server_url", "")).strip()
@@ -1251,12 +1253,17 @@ select.pill:hover{border-color:var(--muted)}
     <h3 class="subhead">Router 4G/5G ZTE</h3>
     <p class="hint">Facoltativo. Per un router ZTE con SIM (MC7010, MC801A e simili): segnale, traffico e
       consumo del mese rispetto alla soglia impostata nel router. La sonda legge soltanto, non cambia nulla nel
-      router. La password è quella della pagina web del router e resta sulla sonda.</p>
+      router. Utente e password sono quelli della pagina web del router (senza utente la sonda prova anche
+      «admin») e restano sulla sonda.</p>
     <label class="switch"><input type="checkbox" id="zte_enabled"> Collega il router ZTE</label>
     <div id="zte-fields">
       <div class="field">
         <label for="zte_host">Indirizzo del router</label>
         <input id="zte_host" class="mono" placeholder="192.168.0.1" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="zte_user">Utente (facoltativo)</label>
+        <input id="zte_user" placeholder="admin" autocomplete="off" spellcheck="false">
       </div>
       <div class="row">
         <div>
@@ -1405,7 +1412,7 @@ select.pill:hover{border-color:var(--muted)}
 const $ = s => document.querySelector(s);
 const ports = $("#ports"), tpl = $("#port-tpl"), msg = $("#msg"), saveBtn = $("#save");
 const FIELDS = ["probe_name", "server_url", "token", "config_poll",
-                "fritz_host", "fritz_user", "fritz_password", "zte_host", "zte_password"];
+                "fritz_host", "fritz_user", "fritz_password", "zte_host", "zte_user", "zte_password"];
 let dirty = false;
 
 function setMsg(text, cls = "") { msg.className = cls; msg.textContent = text; }
@@ -1558,7 +1565,8 @@ $("#show-zte").onclick = async e => {
 $("#test-zte").onclick = async () => {
   const out = $("#zte-result");
   out.className = "result"; out.textContent = "Collegamento in corso…";
-  const { data } = await api("/api/test-zte", { zte_host: $("#zte_host").value, zte_password: $("#zte_password").value });
+  const { data } = await api("/api/test-zte", { zte_host: $("#zte_host").value, zte_user: $("#zte_user").value,
+                                                  zte_password: $("#zte_password").value });
   out.className = "result " + (data.ok ? "ok" : "bad");
   out.textContent = data.ok
     ? "Collegato: " + [data.operator, data.network, data.rsrp != null && "RSRP " + data.rsrp + " dBm",
@@ -2772,12 +2780,20 @@ ZTE_TEXTS = {
     "Router": ("Router", "Router", "Routeur"),
     "Altri FRITZ!": ("Other FRITZ!", "Weitere FRITZ!", "Autres FRITZ!"),
     "Router 4G/5G ZTE": ("ZTE 4G/5G router", "ZTE-4G/5G-Router", "Routeur 4G/5G ZTE"),
-    "Facoltativo. Per un router ZTE con SIM (MC7010, MC801A e simili): segnale, traffico e consumo del mese rispetto alla soglia impostata nel router. La sonda legge soltanto, non cambia nulla nel router. La password è quella della pagina web del router e resta sulla sonda.":
-        ("Optional. For a ZTE router with a SIM (MC7010, MC801A and similar): signal, traffic and this month's usage against the limit set in the router. The probe only reads, it changes nothing in the router. The password is the one of the router's web page and stays on the probe.",
-         "Optional. Für einen ZTE-Router mit SIM (MC7010, MC801A und ähnliche): Signal, Verkehr und Monatsverbrauch im Vergleich zum im Router eingestellten Limit. Die Sonde liest nur, sie ändert nichts am Router. Das Passwort ist das der Weboberfläche des Routers und bleibt auf der Sonde.",
-         "Facultatif. Pour un routeur ZTE avec SIM (MC7010, MC801A et similaires) : signal, trafic et consommation du mois par rapport à la limite définie dans le routeur. La sonde lit seulement, elle ne change rien dans le routeur. Le mot de passe est celui de la page web du routeur et reste sur la sonde."),
+    "Facoltativo. Per un router ZTE con SIM (MC7010, MC801A e simili): segnale, traffico e consumo del mese rispetto alla soglia impostata nel router. La sonda legge soltanto, non cambia nulla nel router. Utente e password sono quelli della pagina web del router (senza utente la sonda prova anche «admin») e restano sulla sonda.":
+        ("Optional. For a ZTE router with a SIM (MC7010, MC801A and similar): signal, traffic and this month's usage against the limit set in the router. The probe only reads, it changes nothing in the router. User and password are those of the router's web page (without a user the probe also tries «admin») and stay on the probe.",
+         "Optional. Für einen ZTE-Router mit SIM (MC7010, MC801A und ähnliche): Signal, Verkehr und Monatsverbrauch im Vergleich zum im Router eingestellten Limit. Die Sonde liest nur, sie ändert nichts am Router. Benutzer und Passwort sind die der Weboberfläche des Routers (ohne Benutzer versucht die Sonde auch «admin») und bleiben auf der Sonde.",
+         "Facultatif. Pour un routeur ZTE avec SIM (MC7010, MC801A et similaires) : signal, trafic et consommation du mois par rapport à la limite définie dans le routeur. La sonde lit seulement, elle ne change rien dans le routeur. L'utilisateur et le mot de passe sont ceux de la page web du routeur (sans utilisateur la sonde essaie aussi «admin») et restent sur la sonde."),
     "Collega il router ZTE": ("Connect the ZTE router", "ZTE-Router verbinden", "Connecter le routeur ZTE"),
     "Indirizzo del router": ("Router address", "Adresse des Routers", "Adresse du routeur"),
+    "Utente (facoltativo)": ("User (optional)", "Benutzer (optional)", "Utilisateur (facultatif)"),
+    "utente o password non accettati dal router": ("user or password not accepted by the router",
+                                                   "Benutzer oder Passwort vom Router nicht akzeptiert",
+                                                   "utilisateur ou mot de passe refusé par le routeur"),
+    "accesso rifiutato dal router: controlla utente e password (l'utente di solito è admin)":
+        ("login refused by the router: check user and password (the user is usually admin)",
+         "Anmeldung vom Router abgelehnt: prüfe Benutzer und Passwort (der Benutzer ist meist admin)",
+         "accès refusé par le routeur : vérifie l'utilisateur et le mot de passe (l'utilisateur est en général admin)"),
     "Indica l'indirizzo del router ZTE (es. 192.168.0.1).": ("Enter the address of the ZTE router (e.g. 192.168.0.1).",
                                                              "Gib die Adresse des ZTE-Routers an (z. B. 192.168.0.1).",
                                                              "Indique l'adresse du routeur ZTE (ex. 192.168.0.1)."),

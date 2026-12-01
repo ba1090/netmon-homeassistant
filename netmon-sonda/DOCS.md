@@ -50,9 +50,12 @@ altri dispositivi si aggiungono come per il Raspberry:
 Se la casa va su Internet con un router ZTE con SIM (**MC7010**, MC801A e simili), la sonda ne legge
 **segnale**, **traffico** e **consumo del mese** rispetto alla soglia. Home Assistant deve essere nella rete
 del router. Nella pagina locale, sezione **Router** → *Router 4G/5G ZTE*: spunta *Collega il router ZTE*,
-scrivi l'indirizzo (di solito `192.168.0.1`) e la password della pagina web del router, premi *Prova
-collegamento* e salva. La password resta nella sonda, dentro Home Assistant, e non passa dal server; la
-sonda legge soltanto, non cambia niente nel router.
+scrivi l'indirizzo (di solito `192.168.0.1`; sull'MC7010 Vodafone `192.168.254.1`), l'utente e la password
+della pagina web del router, premi *Prova collegamento* e salva. L'utente serve sui firmware con più utenti,
+come l'MC7010 Vodafone Italia (per esempio `Superuser` o `admin`, quello con cui entri nella pagina del
+router); se la pagina del router chiede solo la password lascialo vuoto (la sonda prova anche `admin`).
+Utente e password restano nella sonda, dentro Home Assistant, e non passano dal server; la sonda legge
+soltanto, non cambia niente nel router.
 
 Nella pagina di stato, in *Stato rete › Router* (insieme ai riquadri dei FRITZ!Box), compare il riquadro
 **Router ZTE**: operatore, tipo di rete (5G SA,

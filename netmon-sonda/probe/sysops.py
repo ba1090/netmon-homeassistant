@@ -18,7 +18,7 @@ installa-sonda.sh --aggiorna. Con un server vecchio si usa l'aggiornamento dei s
 Log e stato degli aggiornamenti li scrive root in SYS_DIR (cartella di root, qui solo letta):
 nella cartella della sonda, scrivibile dal servizio, root non scrive più nulla.
 """
-__version__ = "1.1.20261201-223415"
+__version__ = "1.1.20261201-230619"
 import base64
 import hashlib
 import json
@@ -704,9 +704,9 @@ def wifi_networks() -> dict:
 # ---------------------------------------------------------------- router 4G/5G ZTE (MC7010 e simili)
 # I router ZTE con la pagina web «goform» (MC7010, MC801A, MF289…) danno segnale, traffico e soglia
 # mensile in JSON: GET /goform/goform_get_cmd_process?cmd=campo1,campo2&multi_data=1. Molti campi
-# si leggono solo dopo l'accesso (POST goformId=LOGIN): la password viaggia come
-# SHA256(SHA256(password) + LD) in maiuscolo, dove LD è un valore che il router cambia a ogni
-# accesso; i firmware vecchi la vogliono in base64. Si legge soltanto: nessuna impostazione del
+# si leggono solo dopo l'accesso (POST goformId=LOGIN, o LOGIN_MULTI_USER con l'utente sui firmware
+# con più utenti come l'MC7010 Vodafone): la password viaggia come SHA256(SHA256(password) + LD) in
+# maiuscolo, dove LD è un valore che il router cambia a ogni accesso; i firmware vecchi la vogliono in base64. Si legge soltanto: nessuna impostazione del
 # router viene cambiata. Sta qui e non in un file a parte perché sysops.py arriva anche alle sonde
 # che si aggiornano dal pannello (l'elenco dei programmi aggiornabili è fisso).
 ZTE_FIELDS = (
@@ -723,12 +723,15 @@ ZTE_FIELDS = (
 ZTE_COUNTERS = ("loginfo", "realtime_tx_bytes", "realtime_rx_bytes", "realtime_tx_thrpt", "realtime_rx_thrpt",
                 "monthly_tx_bytes", "monthly_rx_bytes")
 ZTE_LOGIN_RETRY = 900          # password rifiutata: si riprova solo dopo 15 minuti (il router blocca dopo pochi errori)
+ZTE_LOGIN_TRIES = 2            # risposte di errore per ogni accesso (il router blocca dopo 5 errori)
 ZTE_MAX_RESPONSE = 256 * 1024
 ZTE_RESULTS = {
     "1": "accesso non riuscito",
     "2": "il router accetta un accesso alla volta: chiudi la sua pagina web e riprova",
     "3": "password non accettata dal router",
+    "3multi": "utente o password non accettati dal router",
     "5": "troppi tentativi sbagliati: il router ha bloccato l'accesso per qualche minuto",
+    "failure": "accesso rifiutato dal router: controlla utente e password (l'utente di solito è admin)",
 }
 
 
@@ -817,14 +820,15 @@ class ZteRouter:
     """Una sessione con il router (cookie dell'accesso), usata dal riepilogo e dal campionatore
     del traffico: una richiesta alla volta."""
 
-    def __init__(self, host, password, timeout=8, opener=None):
+    def __init__(self, host, password, user="", timeout=8, opener=None):
         import http.cookiejar
         import urllib.request
         self.host, self.password, self.timeout = str(host), str(password or ""), timeout
+        self.user = str(user or "").strip()
         self.lock = threading.Lock()
         self.opener = opener or urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), _NoRedirect())
-        self.variant = None              # modo della password che il router ha accettato: sha o b64
+        self.variant = None              # (modo della password, utente) che il router ha accettato
         self.bad_until = 0.0             # dopo una password rifiutata, niente tentativi fino a qui
         self.login_error = None
 
@@ -870,30 +874,57 @@ class ZteRouter:
                                                  data=body, headers=h, method="POST"))
 
     def login(self):
-        """Accesso. Prima il modo dei firmware recenti (SHA256 con LD), poi base64; ricorda quello
-        accettato. Una password rifiutata blocca i tentativi per ZTE_LOGIN_RETRY secondi."""
+        """Accesso, nei modi dei firmware ZTE conosciuti:
+          multi  goformId LOGIN_MULTI_USER, utente nel campo «user», SHA256(SHA256(password)+LD)
+                 (MC7010 Vodafone Italia e firmware con più utenti: Superuser, admin…)
+          sha    goformId LOGIN, SHA256(SHA256(password)+LD), utente facoltativo in «username»
+          b64    goformId LOGIN, password in base64 (firmware vecchi)
+        Le impronte sono in maiuscolo, come le scrive la pagina del router. Un modo che il router non
+        conosce risponde «failure» e non conta come password sbagliata; senza utente indicato si
+        prova anche «admin». Ricorda il modo accettato. Al massimo ZTE_LOGIN_TRIES tentativi; se
+        nessuno riesce, niente tentativi per ZTE_LOGIN_RETRY secondi: il router blocca dopo pochi errori."""
         if time.monotonic() < self.bad_until:
             raise ZteError(self.login_error or ZTE_RESULTS["3"])
-        ld = _zte_text(self.get(["LD"]).get("LD"), 128).upper()
-        modes = [self.variant] if self.variant else (["sha", "b64"] if ld else ["b64"])
-        last = "3"
-        for mode in modes:
-            if mode == "sha":
+        self.get(["wa_inner_version"])          # come la pagina del router, prima dell'accesso
+        if self.variant:
+            tries = [self.variant]
+        elif self.user:
+            tries = [("multi", self.user), ("sha", self.user), ("b64", self.user)]
+        else:
+            tries = [("sha", ""), ("multi", "admin"), ("b64", ""), ("sha", "admin")]
+        last, wrong, worst = "3", 0, None
+        for mode, user in tries:
+            if mode in ("multi", "sha"):
+                ld = _zte_text(self.get(["LD"]).get("LD"), 128).upper()   # cambia a ogni accesso
                 if not ld:
                     continue
                 first = hashlib.sha256(self.password.encode()).hexdigest().upper()
                 pw = hashlib.sha256((first + ld).encode()).hexdigest().upper()
             else:
                 pw = base64.b64encode(self.password.encode()).decode()
-            last = str(self.post({"isTest": "false", "goformId": "LOGIN", "password": pw}).get("result", ""))
+            if mode == "multi":
+                form = {"isTest": "false", "goformId": "LOGIN_MULTI_USER", "user": user, "password": pw}
+            else:
+                form = {"isTest": "false", "goformId": "LOGIN", "password": pw}
+                if user:
+                    form["username"] = user
+            last = str(self.post(form).get("result", ""))
             if last in ("0", "4"):
-                self.variant, self.login_error = mode, None
+                self.variant, self.login_error = (mode, user), None
                 return
-            if last != "3":
-                break                     # non è la password: inutile provare l'altro modo
-        self.login_error = ZTE_RESULTS.get(last, f"accesso rifiutato dal router (risposta {last or 'vuota'})")
-        if last in ("3", "5"):
-            self.bad_until = time.monotonic() + ZTE_LOGIN_RETRY
+            if last in ("2", "5"):
+                break                     # un altro accesso aperto o router bloccato: inutile insistere
+            if last != "failure":
+                wrong += 1                # risposta che il router conta come errore
+                worst = last
+                # LOGIN_MULTI_USER riconosciuto ma password rifiutata: gli altri modi (LOGIN) non servono
+                if wrong >= ZTE_LOGIN_TRIES or mode == "multi":
+                    break
+        last = worst or last              # il messaggio dice la risposta più utile, non l'ultimo «failure»
+        self.login_error = ZTE_RESULTS.get(last, ZTE_RESULTS["failure"] + f" (risposta {last or 'vuota'})")
+        if last == "3" and mode == "multi":
+            self.login_error = ZTE_RESULTS["3multi"]
+        self.bad_until = time.monotonic() + ZTE_LOGIN_RETRY
         raise ZteError(self.login_error)
 
     @staticmethod
@@ -957,10 +988,10 @@ def zte_network(n):
     return str(n)
 
 
-def zte_test(host, password):
+def zte_test(host, password, user=""):
     """Prova dalla pagina locale: accesso e un piccolo riepilogo, oppure il motivo dell'errore."""
     try:
-        s = ZteRouter(host, password).summary()
+        s = ZteRouter(host, password, user).summary()
     except ZteError as exc:
         return {"ok": False, "error": str(exc)}
     except OSError as exc:

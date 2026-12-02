@@ -67,7 +67,8 @@ riprende da sola.
 
 Nella *Dashboard* compaiono due riquadri in più: **Uso della linea** (download e upload del momento, media e
 picco delle ultime 24 ore, dati del mese rispetto alla soglia e il grafico) e **Segnale** (RSRP e SINR di 5G e
-4G con la banda e i grafici delle ultime 24 ore). Si nascondono da *Visualizza* e si spostano con *Ordine*.
+4G con la banda e i grafici delle ultime 24 ore). In 5G NSA la parte 5G si attiva solo quando passa
+traffico: a riposo compare *5G: inattivo* con l'ultima lettura e l'ora. Si nascondono da *Visualizza* e si spostano con *Ordine*.
 
 ## Differenze rispetto al Raspberry
 

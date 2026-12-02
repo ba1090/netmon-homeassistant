@@ -65,6 +65,10 @@ rispetto alla soglia (quella del router o una in GB scelta in *Impostazioni → 
 se la pagina web del router chiede di nuovo la password mentre la sonda è collegata, chiudila e la sonda
 riprende da sola.
 
+Nella *Dashboard* compaiono due riquadri in più: **Uso della linea** (download e upload del momento, media e
+picco delle ultime 24 ore, dati del mese rispetto alla soglia e il grafico) e **Segnale** (RSRP e SINR di 5G e
+4G con la banda e i grafici delle ultime 24 ore). Si nascondono da *Visualizza* e si spostano con *Ordine*.
+
 ## Differenze rispetto al Raspberry
 
 - **Aggiornamenti.** Arrivano come aggiornamenti dell'add-on in Home Assistant (*Impostazioni →

@@ -8,7 +8,7 @@ con cache, buffer letto e scritto a pezzi.
 Dipendenze (Debian, Raspberry Pi OS e simili): sudo apt install python3-yaml
 (fritzconnection, facoltativa, solo per il FRITZ!Box)
 """
-__version__ = "1.1.20261202-110817"
+__version__ = "1.1.20261203-120551"
 import http.client
 import fcntl
 import ipaddress
@@ -1648,13 +1648,22 @@ def zte_router(cfg):
         return _zte["router"]
 
 
+ZTE_MIN_EVERY = 60                 # al router al massimo un riepilogo al minuto, anche con controlli più fitti
+
+
 def zte_summary(cfg):
-    """Riepilogo del router ZTE per il report, None se non configurato."""
+    """Riepilogo del router ZTE per il report, None se non configurato. Con controlli più fitti di
+    ZTE_MIN_EVERY si rimanda l'ultimo riepilogo invece di interrogare di nuovo il router."""
     router = zte_router(cfg)
     if router is None:
         return None
+    last = _zte.get("last")
+    if last and last[0] is router and time.monotonic() - last[1] < ZTE_MIN_EVERY:
+        return last[2]
     try:
-        return router.summary()
+        out = router.summary()
+        _zte["last"] = (router, time.monotonic(), out)
+        return out
     except sysops.ZteError as exc:
         return {"ok": False, "error": str(exc)[:200]}
     except OSError as exc:
@@ -1689,7 +1698,12 @@ class TrafficSampler(threading.Thread):
         bid = box["id"]
         try:
             if bid == ZTE_BOX:
-                now, sent, recv, r_up, r_down = box["router"].counters()
+                # nessuna richiesta in più al router: i contatori arrivano con il riepilogo (uno al controllo)
+                snap = box["router"].counters_snapshot()
+                if snap is None or snap[0] <= getattr(self, "_zte_seen", 0):
+                    return                            # nessun riepilogo nuovo dall'ultimo campione
+                self._zte_seen = snap[0]
+                now, sent, recv, r_up, r_down = snap
             else:
                 now, sent, recv, r_up, r_down = fritz_for(bid).addon_infos(box)
         except Exception as exc:  # noqa: BLE001

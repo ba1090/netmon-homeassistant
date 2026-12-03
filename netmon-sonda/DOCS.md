@@ -65,6 +65,11 @@ rispetto alla soglia (quella del router o una in GB scelta in *Impostazioni → 
 se la pagina web del router chiede di nuovo la password mentre la sonda è collegata, chiudila e la sonda
 riprende da sola.
 
+La sonda interroga il router una volta per controllo, al massimo una volta al minuto: una sola richiesta dà
+segnale, stato, dati del mese e i contatori del traffico. Se il router non risponde si ferma per 1 minuto, poi
+2, 4… fino a 15; se il router chiude la sessione, al massimo un nuovo accesso ogni 5 minuti. La pagina web di
+questi router è debole: interrogarla più spesso può bloccarla.
+
 Nella *Dashboard* compaiono due riquadri in più: **Uso della linea** (download e upload del momento, media e
 picco delle ultime 24 ore, dati del mese rispetto alla soglia e il grafico) e **Segnale** (RSRP e SINR di 5G e
 4G con la banda e i grafici delle ultime 24 ore). In 5G NSA la parte 5G si attiva solo quando passa

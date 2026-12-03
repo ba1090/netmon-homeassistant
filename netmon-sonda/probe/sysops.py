@@ -18,7 +18,7 @@ installa-sonda.sh --aggiorna. Con un server vecchio si usa l'aggiornamento dei s
 Log e stato degli aggiornamenti li scrive root in SYS_DIR (cartella di root, qui solo letta):
 nella cartella della sonda, scrivibile dal servizio, root non scrive più nulla.
 """
-__version__ = "1.1.20261202-110817"
+__version__ = "1.1.20261203-120551"
 import base64
 import hashlib
 import json
@@ -723,6 +723,9 @@ ZTE_FIELDS = (
 ZTE_COUNTERS = ("loginfo", "realtime_tx_bytes", "realtime_rx_bytes", "realtime_tx_thrpt", "realtime_rx_thrpt",
                 "monthly_tx_bytes", "monthly_rx_bytes")
 ZTE_LOGIN_RETRY = 900          # password rifiutata: si riprova solo dopo 15 minuti (il router blocca dopo pochi errori)
+ZTE_BACKOFF_MIN = 60           # router che non risponde: pausa iniziale (s), poi doppia a ogni errore
+ZTE_BACKOFF_MAX = 900          # fino a 15 minuti
+ZTE_LOGIN_EVERY = 300          # al massimo un accesso ogni 5 minuti
 ZTE_LOGIN_TRIES = 2            # risposte di errore per ogni accesso (il router blocca dopo 5 errori)
 ZTE_MAX_RESPONSE = 256 * 1024
 ZTE_RESULTS = {
@@ -830,6 +833,9 @@ class ZteRouter:
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), _NoRedirect())
         self.variant = None              # (modo della password, utente) che il router ha accettato
         self.bad_until = 0.0             # dopo una password rifiutata, niente tentativi fino a qui
+        self.down_until, self.backoff = 0.0, 0   # router che non risponde: nessuna richiesta fino a qui
+        self.last_login = 0.0
+        self.snapshot = None             # ultimi contatori del traffico letti con il riepilogo
         self.login_error = None
 
     def _base(self):
@@ -936,25 +942,57 @@ class ZteRouter:
                                                for k in ("monthly_rx_bytes", "lte_rsrp", "Z5g_rsrp"))
 
     def read(self, fields):
-        """Campi del router; se servono e c'è la password, fa l'accesso e rilegge."""
+        """Campi del router; se servono e c'è la password, fa l'accesso e rilegge.
+        Per non sovraccaricare il router (la sua pagina web è debole): se non risponde, pausa crescente
+        (ZTE_BACKOFF_MIN raddoppiata fino a ZTE_BACKOFF_MAX) senza nessuna richiesta; al massimo un
+        accesso ogni ZTE_LOGIN_EVERY secondi, anche se il router chiude la sessione più spesso."""
         with self.lock:
-            data = self.get(fields)
-            if self._authed(data) or not self.password:
-                return data, None
+            now = time.monotonic()
+            if now < self.down_until:
+                raise ZteError(f"il router non rispondeva: nuova prova tra {max(1, round((self.down_until - now) / 60))} min")
             try:
-                self.login()
-            except ZteError as exc:
-                return data, str(exc)
-            return self.get(fields), None
+                data = self.get(fields)
+                if self._authed(data) or not self.password:
+                    self._ok()
+                    return data, None
+                if self.last_login and now - self.last_login < ZTE_LOGIN_EVERY:
+                    self._ok()
+                    return data, "il router ha chiuso la sessione: nuovo accesso tra qualche minuto"
+                self.last_login = now
+                try:
+                    self.login()
+                except ZteError as exc:
+                    self._ok()
+                    return data, str(exc)
+                data = self.get(fields)
+                self._ok()
+                return data, None
+            except OSError:
+                self.backoff = min(ZTE_BACKOFF_MAX, max(ZTE_BACKOFF_MIN, self.backoff * 2))
+                self.down_until = time.monotonic() + self.backoff
+                raise
+
+    def _ok(self):
+        self.backoff = 0
 
     def summary(self):
+        """Riepilogo: una sola richiesta al router (più l'accesso, se serve). Contiene anche i contatori
+        del traffico, che il campionatore prende da qui (counters_snapshot) senza altre richieste."""
         data, err = self.read(ZTE_FIELDS)
         out = zte_summary_from(data)
+        tx, rx = _zte_int(data.get("realtime_tx_bytes")), _zte_int(data.get("realtime_rx_bytes"))
+        if tx is not None or rx is not None:
+            self.snapshot = (time.time(), tx, rx, _zte_int(data.get("realtime_tx_thrpt")),
+                             _zte_int(data.get("realtime_rx_thrpt")))
         if err:
             out["login_error"] = err
         elif not self.password and not self._authed(data):
             out["login_error"] = "senza password il router dà solo pochi dati: indicala nella pagina della sonda"
         return out
+
+    def counters_snapshot(self):
+        """Ultimi contatori letti dal riepilogo (istante, byte inviati, ricevuti, velocità), o None."""
+        return self.snapshot
 
     def counters(self):
         """(istante, byte inviati, byte ricevuti, velocità di invio e ricezione in byte/s) per il traffico."""

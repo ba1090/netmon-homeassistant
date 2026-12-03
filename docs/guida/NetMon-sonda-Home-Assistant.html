@@ -44,7 +44,7 @@
 <section class="page cover">
   <img src="../img/logo.png" alt="NetMon">
   <h1>Installare la sonda NetMon<br>su Home Assistant</h1>
-  <p class="sub">Guida passo passo, con le schermate · versione 1.1.20261202-110817</p>
+  <p class="sub">Guida passo passo, con le schermate · versione 1.1.20261203-120551</p>
   <div class="box">
     <p>La sonda di NetMon gira dentro Home Assistant come <b>app</b> (add-on), al posto del Raspberry Pi: fa i ping
       ai dispositivi di casa, legge il FRITZ!Box (anche l'elenco dei dispositivi in rete) o il router 4G/5G ZTE, fa gli speedtest (anche
@@ -239,8 +239,10 @@
   </ul>
   <div class="note">Molti router ZTE accettano <b>un accesso alla volta</b>: se la pagina web del router ti chiede di nuovo
     la password mentre la sonda è collegata, chiudila e la sonda riprende da sola. Dopo un accesso non riuscito la sonda
-    riprova dopo 15 minuti, così il router non blocca l'accesso. Il router ZTE non conta nel limite dei FRITZ!Box
-    dell'account.</div>
+    riprova dopo 15 minuti, così il router non blocca l'accesso. La sonda interroga il router <b>al massimo una volta al
+    minuto</b> (una richiesta per controllo); se non risponde si ferma per 1 minuto, poi 2, 4… fino a 15, e se chiude la
+    sessione rientra al massimo ogni 5 minuti: la pagina web di questi router è debole e interrogarla più spesso può
+    bloccarla. Il router ZTE non conta nel limite dei FRITZ!Box dell'account.</div>
 </section>
 
 <section class="page">

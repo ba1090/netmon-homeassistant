@@ -62,11 +62,13 @@ Nella pagina di stato, in *Stato rete › Router* (insieme ai riquadri dei FRITZ
 5G NSA, 4G), tacche, RSRP, SINR, RSRQ e banda, velocità del momento e consumo del mese con la barra
 rispetto alla soglia (quella del router o una in GB scelta in *Impostazioni → Notifiche*), con l'avviso
 *[TRAFFICO]* quando la si raggiunge e quando la si supera. Molti router ZTE accettano un accesso alla volta:
-se la pagina web del router chiede di nuovo la password mentre la sonda è collegata, chiudila e la sonda
-riprende da sola.
+un accesso della sonda scollegherebbe chi usa la pagina web del router. Quando la sonda si accorge che
+qualcuno è entrato nella pagina del router, si fa da parte per 5 minuti: non rientra e il riquadro mostra gli
+ultimi valori completi con la loro ora. Poi rientra da sola.
 
-La sonda interroga il router una volta per controllo, al massimo una volta al minuto: una sola richiesta dà
-segnale, stato, dati del mese e i contatori del traffico. Se il router non risponde si ferma per 1 minuto, poi
+Quanto spesso la sonda legge il router lo scegli in *Impostazioni → Controlli → Router* (*Router ZTE: lettura
+ogni*): 60 secondi di default, mai meno di 60. Ogni lettura è una sola richiesta, che dà segnale, stato, dati
+del mese e i contatori del traffico. Se il router non risponde si ferma per 1 minuto, poi
 2, 4… fino a 15; se il router chiude la sessione, al massimo un nuovo accesso ogni 5 minuti. La pagina web di
 questi router è debole: interrogarla più spesso può bloccarla.
 

@@ -18,7 +18,7 @@ installa-sonda.sh --aggiorna. Con un server vecchio si usa l'aggiornamento dei s
 Log e stato degli aggiornamenti li scrive root in SYS_DIR (cartella di root, qui solo letta):
 nella cartella della sonda, scrivibile dal servizio, root non scrive più nulla.
 """
-__version__ = "1.1.20261203-120551"
+__version__ = "1.1.20261207-221750"
 import base64
 import hashlib
 import json
@@ -726,6 +726,8 @@ ZTE_LOGIN_RETRY = 900          # password rifiutata: si riprova solo dopo 15 min
 ZTE_BACKOFF_MIN = 60           # router che non risponde: pausa iniziale (s), poi doppia a ogni errore
 ZTE_BACKOFF_MAX = 900          # fino a 15 minuti
 ZTE_LOGIN_EVERY = 300          # al massimo un accesso ogni 5 minuti
+ZTE_YIELD = 300                # qualcuno è entrato nella pagina web del router: la sonda non rientra per 5 minuti
+ZTE_TAKEOVER_WINDOW = 240      # sessione caduta entro 4 minuti dall'ultima lettura riuscita = qualcuno è entrato
 ZTE_LOGIN_TRIES = 2            # risposte di errore per ogni accesso (il router blocca dopo 5 errori)
 ZTE_MAX_RESPONSE = 256 * 1024
 ZTE_RESULTS = {
@@ -835,6 +837,9 @@ class ZteRouter:
         self.bad_until = 0.0             # dopo una password rifiutata, niente tentativi fino a qui
         self.down_until, self.backoff = 0.0, 0   # router che non risponde: nessuna richiesta fino a qui
         self.last_login = 0.0
+        self.authed_at = 0.0             # ultima lettura con la sessione aperta
+        self.yield_until = 0.0           # qualcuno usa la pagina web del router: niente accessi fino a qui
+        self.last_good = None            # ultimo riepilogo completo (con la sessione), con l'istante
         self.snapshot = None             # ultimi contatori del traffico letti con il riepilogo
         self.login_error = None
 
@@ -954,7 +959,18 @@ class ZteRouter:
                 data = self.get(fields)
                 if self._authed(data) or not self.password:
                     self._ok()
+                    if self._authed(data):
+                        self.authed_at = now
                     return data, None
+                # Il router tiene una sola sessione: se la nostra è caduta poco dopo l'ultima lettura riuscita,
+                # qualcuno è entrato nella pagina web del router. Un nostro accesso lo scollegherebbe: per
+                # ZTE_YIELD secondi la sonda non rientra (legge solo i campi aperti a tutti).
+                if self.authed_at and now - self.authed_at < ZTE_TAKEOVER_WINDOW:
+                    self.yield_until, self.authed_at = now + ZTE_YIELD, 0.0
+                if now < self.yield_until:
+                    self._ok()
+                    return data, ("la pagina web del router è aperta da un altro accesso: per non scollegarlo la sonda "
+                                  f"non rientra per {max(1, round((self.yield_until - now) / 60))} min")
                 if self.last_login and now - self.last_login < ZTE_LOGIN_EVERY:
                     self._ok()
                     return data, "il router ha chiuso la sessione: nuovo accesso tra qualche minuto"
@@ -966,6 +982,8 @@ class ZteRouter:
                     return data, str(exc)
                 data = self.get(fields)
                 self._ok()
+                if self._authed(data):
+                    self.authed_at = time.monotonic()
                 return data, None
             except OSError:
                 self.backoff = min(ZTE_BACKOFF_MAX, max(ZTE_BACKOFF_MIN, self.backoff * 2))
@@ -984,6 +1002,13 @@ class ZteRouter:
         if tx is not None or rx is not None:
             self.snapshot = (time.time(), tx, rx, _zte_int(data.get("realtime_tx_thrpt")),
                              _zte_int(data.get("realtime_rx_thrpt")))
+        if self._authed(data):
+            self.last_good = (time.time(), out)
+        elif err and self.last_good and time.time() - self.last_good[0] < 3600:
+            # senza sessione il router dà pochi campi: restano gli ultimi valori completi, con la loro ora
+            when, good = self.last_good
+            out = {**good, **{k: v for k, v in out.items() if v not in (None, "", {}, [])},
+                   "stale_at": when}
         if err:
             out["login_error"] = err
         elif not self.password and not self._authed(data):

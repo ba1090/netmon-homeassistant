@@ -8,7 +8,7 @@ con cache, buffer letto e scritto a pezzi.
 Dipendenze (Debian, Raspberry Pi OS e simili): sudo apt install python3-yaml
 (fritzconnection, facoltativa, solo per il FRITZ!Box)
 """
-__version__ = "1.1.20261203-120551"
+__version__ = "1.1.20261207-221750"
 import http.client
 import fcntl
 import ipaddress
@@ -570,6 +570,7 @@ def load_config():
     cfg.setdefault("zte_host", "")
     cfg.setdefault("zte_password", "")
     cfg.setdefault("zte_user", "")           # vuoto: la sonda prova senza utente e con «admin»
+    cfg.setdefault("router_poll", {})        # secondi di lettura per router (id -> s), dal server: vedi router_every()
     cfg.setdefault("devices_max", 30)        # dispositivi controllabili (lo decide l'amministratore)
     cfg.setdefault("traffic_interval", 30)
     cfg.setdefault("ping_parallel", 2)       # ping contemporanei (1 = uno alla volta)   # secondi tra due campioni di traffico (0 = disattivato)
@@ -585,7 +586,7 @@ def load_config():
 SHARED = ("devices", "interval", "ping_count", "ping_timeout", "fail_threshold",
           "alert_mode", "stale_factor", "offline_factor", "stale_seconds", "offline_seconds",
           "traffic_interval", "ping_parallel", "probe_name", "fritz_max", "devices_max", "net_reboot",
-          "net_reboot_max", "net_reboot_lan")
+          "net_reboot_max", "net_reboot_lan", "router_poll")
 
 
 def shared_config(cfg):
@@ -609,6 +610,37 @@ REMOTE_LIMITS = {"interval": (int, 10, 3600), "ping_count": (int, 1, 10), "ping_
                  "offline_factor": (float, 1, 20), "stale_seconds": (int, 10, 86400),
                  "offline_seconds": (int, 10, 86400), "ping_parallel": (int, 1, 16),
                  "fritz_max": (int, 0, 8), "devices_max": (int, 1, MAX_DEVICES)}
+
+
+ROUTER_POLL_MAX = 3600
+
+
+def clean_router_poll(rp):
+    """Secondi di lettura per router dal server: id dei FRITZ!Box (non «main»: il principale usa
+    traffic_interval) e «zte»; FRITZ 0 = traffico spento oppure 2…3600, ZTE almeno ZTE_MIN_EVERY."""
+    out = {}
+    for k, v in list((rp or {}).items())[:16]:
+        if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, int):
+            continue
+        if k == ZTE_BOX:
+            out[k] = max(ZTE_MIN_EVERY, min(ROUTER_POLL_MAX, v))
+        elif FRITZ_ID_RE.match(k) and k != "main" and (v == 0 or 2 <= v <= ROUTER_POLL_MAX):
+            out[k] = v
+    return out
+
+
+def router_every(cfg, box_id):
+    """Ogni quanti secondi leggere un router: il FRITZ!Box principale traffic_interval, gli altri il
+    loro valore (se manca, quello del principale), il router ZTE il suo (almeno ZTE_MIN_EVERY)."""
+    rp = cfg.get("router_poll") if isinstance(cfg.get("router_poll"), dict) else {}
+    base = int(cfg.get("traffic_interval") or 0)
+    if box_id == ZTE_BOX:
+        v = rp.get(ZTE_BOX)
+        return max(ZTE_MIN_EVERY, int(v)) if isinstance(v, int) and not isinstance(v, bool) else ZTE_MIN_EVERY
+    if box_id == "main":
+        return base
+    v = rp.get(box_id)
+    return int(v) if isinstance(v, int) and not isinstance(v, bool) else base
 
 
 def clean_remote(cfg, new):
@@ -645,6 +677,9 @@ def clean_remote(cfg, new):
     elif nm is not None:
         log.warning("Configurazione dal server: valore non valido per net_reboot_max, mantengo %s",
                     cfg.get("net_reboot_max"))
+    rp = new.get("router_poll")
+    if isinstance(rp, dict):
+        out["router_poll"] = clean_router_poll(rp)
     if new.get("alert_mode") in ("proporzionale", "fisso"):
         out["alert_mode"] = new["alert_mode"]
     if isinstance(new.get("probe_name"), str) and NAME_RE.match(new["probe_name"]):
@@ -1658,7 +1693,7 @@ def zte_summary(cfg):
     if router is None:
         return None
     last = _zte.get("last")
-    if last and last[0] is router and time.monotonic() - last[1] < ZTE_MIN_EVERY:
+    if last and last[0] is router and time.monotonic() - last[1] < router_every(cfg, ZTE_BOX) - 2:
         return last[2]
     try:
         out = router.summary()
@@ -1734,27 +1769,35 @@ class TrafficSampler(threading.Thread):
                 [round(now, 1), round(up), round(down), round(dt, 1)])
 
     def run(self):
+        """Ogni router con il suo intervallo (router_every): si legge quando è il suo turno. Il router
+        ZTE non si interroga qui: i suoi contatori arrivano con il riepilogo (counters_snapshot)."""
+        due = {}                                   # id -> prossimo istante di lettura (monotonic)
         while True:
-            cfg = self.cfg
-            every = int((cfg or {}).get("traffic_interval") or 0)
-            boxes = [b for b in fritz_boxes(cfg or {}) if b["role"] == "main"]
-            router = _safe(lambda: zte_router(cfg or {}), None)
-            if router is not None:              # router ZTE: stesso campionamento, id «zte»
+            cfg = self.cfg or {}
+            boxes = [b for b in fritz_boxes(cfg) if b["role"] == "main"]
+            router = _safe(lambda: zte_router(cfg), None)
+            if router is not None:              # router ZTE: stesso storico, id «zte»
                 boxes.append({"id": ZTE_BOX, "name": "ZTE", "router": router})
-            if not boxes or every <= 0:
-                self._prev.clear()
-                time.sleep(30)                 # FRITZ!Box non usato: controllo raro
-                continue
-            every = max(2, every)
-            started = time.time()
+            boxes = [b for b in boxes if b["id"] == ZTE_BOX or router_every(cfg, b["id"]) > 0]
             ids = {b["id"] for b in boxes}
             with self._lock:
                 for gone in [k for k in self._samples if k not in ids]:
                     self._samples.pop(gone, None)
+            for gone in [k for k in self._prev if k not in ids]:
+                self._prev.pop(gone, None)
+            if not boxes:
+                time.sleep(30)                 # nessun router da leggere: controllo raro
+                continue
+            now = time.monotonic()
             for box in boxes:
-                if time.monotonic() >= self._down_until.get(box["id"], 0):
+                every = max(2, router_every(cfg, box["id"]))
+                if box["id"] == ZTE_BOX:
+                    every = 10                 # solo il controllo dei contatori già letti: nessuna richiesta
+                if now >= due.get(box["id"], 0) and now >= self._down_until.get(box["id"], 0):
                     self._sample(box, every)
-            time.sleep(max(0.5, every - (time.time() - started)))
+                    due[box["id"]] = now + every
+            nxt = min(due.get(b["id"], now) for b in boxes)
+            time.sleep(min(30, max(0.5, nxt - time.monotonic())))
 
 
 PING_GAP = 0.2     # secondi tra l'avvio di due ping con il comando esterno (solo come ripiego)

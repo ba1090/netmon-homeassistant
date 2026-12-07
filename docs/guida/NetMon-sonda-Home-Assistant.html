@@ -44,7 +44,7 @@
 <section class="page cover">
   <img src="../img/logo.png" alt="NetMon">
   <h1>Installare la sonda NetMon<br>su Home Assistant</h1>
-  <p class="sub">Guida passo passo, con le schermate · versione 1.1.20261203-120551</p>
+  <p class="sub">Guida passo passo, con le schermate · versione 1.1.20261207-221750</p>
   <div class="box">
     <p>La sonda di NetMon gira dentro Home Assistant come <b>app</b> (add-on), al posto del Raspberry Pi: fa i ping
       ai dispositivi di casa, legge il FRITZ!Box (anche l'elenco dei dispositivi in rete) o il router 4G/5G ZTE, fa gli speedtest (anche
@@ -237,10 +237,12 @@
       4G con la banda e i grafici delle ultime 24 ore; in 5G NSA, a riposo, <i>5G: inattivo</i> con l'ultima lettura);
       si nascondono da <i>Visualizza</i> e si spostano con <i>Ordine</i>.</li>
   </ul>
-  <div class="note">Molti router ZTE accettano <b>un accesso alla volta</b>: se la pagina web del router ti chiede di nuovo
-    la password mentre la sonda è collegata, chiudila e la sonda riprende da sola. Dopo un accesso non riuscito la sonda
-    riprova dopo 15 minuti, così il router non blocca l'accesso. La sonda interroga il router <b>al massimo una volta al
-    minuto</b> (una richiesta per controllo); se non risponde si ferma per 1 minuto, poi 2, 4… fino a 15, e se chiude la
+  <div class="note">Molti router ZTE accettano <b>un accesso alla volta</b>: un accesso della sonda scollegherebbe chi usa la
+    pagina web del router. Quando la sonda si accorge che qualcuno è entrato nella pagina del router <b>si fa da parte per
+    5 minuti</b>: non rientra e il riquadro mostra gli ultimi valori completi con la loro ora; poi rientra da sola. Dopo
+    un accesso non riuscito la sonda riprova dopo 15 minuti, così il router non blocca l'accesso. Quanto spesso la sonda
+    legge il router lo scegli in <i>Impostazioni → Controlli → Router</i>: 60 secondi di default, <b>mai meno di
+    60</b>, una sola richiesta per lettura; se non risponde si ferma per 1 minuto, poi 2, 4… fino a 15, e se chiude la
     sessione rientra al massimo ogni 5 minuti: la pagina web di questi router è debole e interrogarla più spesso può
     bloccarla. Il router ZTE non conta nel limite dei FRITZ!Box dell'account.</div>
 </section>

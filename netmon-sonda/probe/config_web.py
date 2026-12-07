@@ -16,7 +16,7 @@
 
 Dipendenze: python3-yaml (già installato per la sonda).
 """
-__version__ = "1.1.20261203-120551"
+__version__ = "1.1.20261207-221750"
 import base64
 import hmac
 import ipaddress
@@ -346,6 +346,8 @@ def validate(data, current=None):
         # dal server (Controlli): riavvio automatico solo se nemmeno i dispositivi rispondono
         "net_reboot_lan": (data["net_reboot_lan"] if isinstance(data.get("net_reboot_lan"), bool)
                            else base.get("net_reboot_lan") is not False),   # dal ripristino di un backup
+        # dal server (Controlli): ogni quanti secondi leggere ogni router; la pagina non lo mostra
+        "router_poll": base.get("router_poll") if isinstance(base.get("router_poll"), dict) else {},
         # lingua della pagina: si cambia con il selettore in alto (/api/language)
         "language": base.get("language") if base.get("language") in LANGS else "it",
     }

@@ -2192,8 +2192,38 @@ def speedtest_requested(req):
         _speed_req["id"] = str(req["id"])[:40]
 
 
+SPEED_CONNECT_TIMEOUT = 4       # secondi per aprire la connessione verso ciascun indirizzo
+
+
+def _speed_connect(address, timeout=None, source_address=None):
+    """Apre la connessione dello speedtest provando prima gli indirizzi IPv4 e poi gli IPv6, con
+    un tempo breve per ciascuno. Con un IPv6 annunciato dal router ma che non porta a Internet
+    (succede con alcuni router 4G/5G), la connessione normale aspetterebbe 15 secondi sull'IPv6
+    prima di passare all'IPv4: più della durata del test, che finirebbe senza aver scaricato nulla."""
+    host, port = address
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    infos.sort(key=lambda info: info[0] != socket.AF_INET)       # IPv4 per primi, ordine invariato
+    wait = min(timeout, SPEED_CONNECT_TIMEOUT) if timeout else SPEED_CONNECT_TIMEOUT
+    last = None
+    for family, kind, proto, _name, addr in infos:
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(wait)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(addr)
+            sock.settimeout(timeout)
+            return sock
+        except OSError as exc:
+            last = exc
+            sock.close()
+    raise last or OSError(f"nessun indirizzo per {host}")
+
+
 def _speed_conn():
-    return http.client.HTTPSConnection(SPEED_HOST, timeout=15, context=ssl.create_default_context())
+    conn = http.client.HTTPSConnection(SPEED_HOST, timeout=15, context=ssl.create_default_context())
+    conn._create_connection = _speed_connect
+    return conn
 
 
 def _unsent(sock):

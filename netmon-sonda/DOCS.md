@@ -86,9 +86,9 @@ TP-Link*: spunta *Collega il router TP-Link*, scrivi l'indirizzo (di solito `192
 pagina web del router, premi *Prova collegamento* e salva. L'utente di solito si lascia vuoto (la sonda usa
 quello che chiede la pagina del router, `user` o `admin`).
 
-Il router tiene un solo accesso alla volta: la sonda entra, legge ed esce subito. Se qualcuno è nella pagina
-web del router, la sonda aspetta 5 minuti prima di entrare (e scollegarlo) e intanto il riquadro mostra gli
-ultimi valori completi con la loro ora. Il consumo del mese è un solo numero, download e upload insieme. Il
+Il router tiene un solo accesso alla volta, quindi la sonda entra, legge ed esce subito. Se qualcuno è nella
+pagina web del router, la sonda aspetta 5 minuti prima di entrare (e scollegarlo) e intanto il riquadro mostra
+gli ultimi valori completi con la loro ora. Il consumo del mese è un solo numero, download e upload insieme. Il
 tempo di lettura si sceglie in *Impostazioni → Controlli → Router* (*Router TP-Link: lettura ogni*), almeno 60
 secondi.
 

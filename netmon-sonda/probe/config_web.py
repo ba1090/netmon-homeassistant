@@ -16,7 +16,7 @@
 
 Dipendenze: python3-yaml (già installato per la sonda).
 """
-__version__ = "1.1.20261207-221750"
+__version__ = "1.1.20261215-163706"
 import base64
 import hmac
 import ipaddress

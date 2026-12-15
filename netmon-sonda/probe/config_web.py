@@ -16,7 +16,7 @@
 
 Dipendenze: python3-yaml (già installato per la sonda).
 """
-__version__ = "1.1.20261215-163706"
+__version__ = "1.1.20261215-172941"
 import base64
 import hmac
 import ipaddress
@@ -48,7 +48,7 @@ WEB_PW_BAD = re.compile(r'[\s"\'\\$]')
 EXTRA_HOSTS = {h.strip().lower() for h in os.getenv("WEB_ALLOWED_HOSTS", "").split(",") if h.strip()}
 # Suffissi dei nomi locali (mDNS, FRITZ!Box, router): non registrabili su Internet da un estraneo
 LOCAL_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box")
-SECRET_FIELDS = ("token", "fritz_password", "zte_password")
+SECRET_FIELDS = ("token", "fritz_password", "zte_password", "tplink_password")
 MASK = "••••••••"                 # al posto dei segreti nella pagina (finché non si preme "Mostra")
 CSP_TEMPLATE = ("default-src 'self'; script-src 'self'{scripts}; "
                 "style-src 'self' 'unsafe-inline'; "
@@ -181,7 +181,7 @@ log = logging.getLogger("config-web")
 # Valori usati quando config.yaml non contiene ancora la voce (stessi della sonda)
 DEFAULTS = {"config_rev": 0, "config_poll": 60, "traffic_interval": 30, "ping_parallel": 2, "fritz_enabled": False, "fritz_host": "",
             "fritz_user": "", "fritz_password": "", "fritz_more": [], "fritz_max": 4,
-            "zte_enabled": False, "zte_host": "", "zte_user": "", "zte_password": "", "devices_max": 30, "interval": 60, "ping_count": 2, "ping_timeout": 1, "fail_threshold": 3,
+            "zte_enabled": False, "zte_host": "", "zte_user": "", "zte_password": "", "tplink_enabled": False, "tplink_host": "", "tplink_user": "", "tplink_password": "", "devices_max": 30, "interval": 60, "ping_count": 2, "ping_timeout": 1, "fail_threshold": 3,
             "alert_mode": "fisso", "stale_factor": 1.5, "offline_factor": 3,
             "stale_seconds": 120, "offline_seconds": 240, "net_reboot": 30, "net_reboot_max": 1,
             "net_reboot_lan": True}
@@ -339,6 +339,11 @@ def validate(data, current=None):
         "zte_host": str(data.get("zte_host", base.get("zte_host", ""))).strip(),
         "zte_user": str(data.get("zte_user", base.get("zte_user", ""))).strip()[:64],
         "zte_password": str(data.get("zte_password", base.get("zte_password", ""))),
+        # router 4G/5G TP-Link (Archer NX200-Outdoor e simili): come sopra
+        "tplink_enabled": bool(data.get("tplink_enabled", base.get("tplink_enabled", False))),
+        "tplink_host": str(data.get("tplink_host", base.get("tplink_host", ""))).strip(),
+        "tplink_user": str(data.get("tplink_user", base.get("tplink_user", ""))).strip()[:64],
+        "tplink_password": str(data.get("tplink_password", base.get("tplink_password", ""))),
         # Non è un campo della pagina: arriva dal server insieme alla configurazione
         "fritz_max": max(0, min(8, int(FRITZ_MAX if base.get("fritz_max") in (None, "") else base["fritz_max"]))),
         # Anche questo arriva dal server: quanti dispositivi può controllare la sonda
@@ -355,6 +360,8 @@ def validate(data, current=None):
         errors.append("Indica l'indirizzo del FRITZ!Box (es. 192.168.178.1).")
     if cfg["zte_enabled"] and not valid_host(cfg["zte_host"]):
         errors.append("Indica l'indirizzo del router ZTE (es. 192.168.0.1).")
+    if cfg["tplink_enabled"] and not valid_host(cfg["tplink_host"]):
+        errors.append("Indica l'indirizzo del router TP-Link (es. 192.168.254.1).")
     cfg["fritz_more"] = clean_fritz_more(data.get("fritz_more", base.get("fritz_more")), base, errors)
     for key, label in NUMERIC_LABELS.items():
         raw = str(data.get(key, "")).strip()
@@ -928,17 +935,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(test_fritz(host, str(data.get("fritz_user", "")).strip(),
                                       str(data.get("fritz_password", ""))))
 
-        elif self.path == "/api/test-zte":
-            host = str(data.get("zte_host", "")).strip()
+        elif self.path in ("/api/test-zte", "/api/test-tplink"):
+            kind = "zte" if self.path == "/api/test-zte" else "tplink"
+            host = str(data.get(f"{kind}_host", "")).strip()
             if not valid_host(host):
                 return self.send_json({"ok": False, "error": "Indirizzo non valido"})
             try:
                 current = read_config()
             except (OSError, yaml.YAMLError):
                 current = {}
-            data = unmask(data, current, ("zte_password",))
-            self.send_json(sysops.zte_test(host, str(data.get("zte_password", "")),
-                                           str(data.get("zte_user", "")).strip()[:64]))
+            data = unmask(data, current, (f"{kind}_password",))
+            test = sysops.zte_test if kind == "zte" else sysops.tplink_test
+            self.send_json(test(host, str(data.get(f"{kind}_password", "")), str(data.get(f"{kind}_user", "")).strip()[:64]))
 
         elif self.path == "/api/test-server":
             url = str(data.get("server_url", "")).strip()
@@ -1277,6 +1285,33 @@ select.pill:hover{border-color:var(--muted)}
       <div class="panel-actions"><button type="button" id="test-zte">Prova collegamento</button></div>
       <div class="result" id="zte-result" role="status"></div>
     </div>
+
+    <h3 class="subhead">Router 4G/5G TP-Link</h3>
+    <p class="hint">Facoltativo. Per un router TP-Link con SIM (Archer NX200-Outdoor, NX200 e simili): segnale 4G e
+      5G, traffico e consumo del periodo. La sonda legge soltanto, non cambia nulla nel router. Il router accetta un
+      solo accesso alla volta: la sonda entra al massimo una volta al minuto per un attimo e, se la pagina web del
+      router è aperta, aspetta 5 minuti prima di entrare. Utente e password sono quelli della pagina web del router
+      (senza utente la sonda usa quello che chiede il router, di solito «user») e restano sulla sonda.</p>
+    <label class="switch"><input type="checkbox" id="tplink_enabled"> Collega il router TP-Link</label>
+    <div id="tplink-fields">
+      <div class="field">
+        <label for="tplink_host">Indirizzo del router</label>
+        <input id="tplink_host" class="mono" placeholder="192.168.254.1" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="tplink_user">Utente (facoltativo)</label>
+        <input id="tplink_user" placeholder="user" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="row">
+        <div>
+          <label for="tplink_password">Password</label>
+          <input id="tplink_password" type="password" autocomplete="off">
+        </div>
+        <button type="button" id="show-tplink">Mostra</button>
+      </div>
+      <div class="panel-actions"><button type="button" id="test-tplink">Prova collegamento</button></div>
+      <div class="result" id="tplink-result" role="status"></div>
+    </div>
   </section>
 
   <section aria-labelledby="h-dev">
@@ -1414,7 +1449,8 @@ select.pill:hover{border-color:var(--muted)}
 const $ = s => document.querySelector(s);
 const ports = $("#ports"), tpl = $("#port-tpl"), msg = $("#msg"), saveBtn = $("#save");
 const FIELDS = ["probe_name", "server_url", "token", "config_poll",
-                "fritz_host", "fritz_user", "fritz_password", "zte_host", "zte_user", "zte_password"];
+                "fritz_host", "fritz_user", "fritz_password", "zte_host", "zte_user", "zte_password",
+                "tplink_host", "tplink_user", "tplink_password"];
 let dirty = false;
 
 function setMsg(text, cls = "") { msg.className = cls; msg.textContent = text; }
@@ -1480,6 +1516,8 @@ async function load() {
   $("#fritz-fields").hidden = !data.fritz_enabled;
   $("#zte_enabled").checked = !!data.zte_enabled;
   $("#zte-fields").hidden = !data.zte_enabled;
+  $("#tplink_enabled").checked = !!data.tplink_enabled;
+  $("#tplink-fields").hidden = !data.tplink_enabled;
   fmore.innerHTML = "";
   (data.fritz_more || []).forEach(b => addFritz(b));
   FRITZ_MAX = Number(data.fritz_max ?? 4);
@@ -1505,6 +1543,7 @@ async function save() {
   const body = Object.fromEntries(FIELDS.map(f => [f, $("#" + f).value]));
   body.fritz_enabled = $("#fritz_enabled").checked;
   body.zte_enabled = $("#zte_enabled").checked;
+  body.tplink_enabled = $("#tplink_enabled").checked;
   body.fritz_more = fritzMore();
   body.devices = [...ports.querySelectorAll(".port")].map(p => ({
     name: p.querySelector(".name").value, host: p.querySelector(".host").value }));
@@ -1558,23 +1597,27 @@ $("#test-fritz").onclick = async () => {
     : "Collegamento non riuscito: " + (data.error || "errore sconosciuto");
 };
 
-$("#zte_enabled").onchange = e => { $("#zte-fields").hidden = !e.target.checked; markDirty(); };
-$("#show-zte").onclick = async e => {
-  const t = $("#zte_password"), show = t.type === "password";
-  if (show) await reveal("zte_password");
-  t.type = show ? "text" : "password"; e.target.textContent = show ? "Nascondi" : "Mostra";
-};
-$("#test-zte").onclick = async () => {
-  const out = $("#zte-result");
-  out.className = "result"; out.textContent = "Collegamento in corso…";
-  const { data } = await api("/api/test-zte", { zte_host: $("#zte_host").value, zte_user: $("#zte_user").value,
-                                                  zte_password: $("#zte_password").value });
-  out.className = "result " + (data.ok ? "ok" : "bad");
-  out.textContent = data.ok
-    ? "Collegato: " + [data.operator, data.network, data.rsrp != null && "RSRP " + data.rsrp + " dBm",
-                       data.sinr != null && "SINR " + data.sinr + " dB"].filter(Boolean).join(" · ")
-    : "Collegamento non riuscito: " + (data.error || "errore sconosciuto");
-};
+// router 4G/5G: ZTE e TP-Link, stessi campi con il prefisso del tipo
+const MOBILE_TEST = { zte: "/api/test-zte", tplink: "/api/test-tplink" };
+["zte", "tplink"].forEach(k => {
+  $("#" + k + "_enabled").onchange = e => { $("#" + k + "-fields").hidden = !e.target.checked; markDirty(); };
+  $("#show-" + k).onclick = async e => {
+    const t = $("#" + k + "_password"), show = t.type === "password";
+    if (show) await reveal(k + "_password");
+    t.type = show ? "text" : "password"; e.target.textContent = show ? "Nascondi" : "Mostra";
+  };
+  $("#test-" + k).onclick = async () => {
+    const out = $("#" + k + "-result");
+    out.className = "result"; out.textContent = "Collegamento in corso…";
+    const { data } = await api(MOBILE_TEST[k], { [k + "_host"]: $("#" + k + "_host").value, [k + "_user"]: $("#" + k + "_user").value,
+                                                   [k + "_password"]: $("#" + k + "_password").value });
+    out.className = "result " + (data.ok ? "ok" : "bad");
+    out.textContent = data.ok
+      ? "Collegato: " + [data.operator, data.network, data.rsrp != null && "RSRP " + data.rsrp + " dBm",
+                         data.sinr != null && "SINR " + data.sinr + " dB"].filter(Boolean).join(" · ")
+      : "Collegamento non riuscito: " + (data.error || "errore sconosciuto");
+  };
+});
 
 // ---- altri FRITZ!Box ----
 const fmore = $("#fritz-more"), ftpl = $("#fritz-tpl");
@@ -2820,6 +2863,26 @@ ZTE_TEXTS = {
          "ohne Passwort liefert der Router nur wenige Daten: gib es auf der Seite der Sonde an",
          "sans mot de passe le routeur ne donne que peu de données : indique-le sur la page de la sonde"),
 }
+# Router 4G/5G TP-Link (Archer NX200-Outdoor e simili)
+ZTE_TEXTS.update({
+    "Router 4G/5G TP-Link": ("TP-Link 4G/5G router", "TP-Link-4G/5G-Router", "Routeur 4G/5G TP-Link"),
+    "Facoltativo. Per un router TP-Link con SIM (Archer NX200-Outdoor, NX200 e simili): segnale 4G e 5G, traffico e consumo del periodo. La sonda legge soltanto, non cambia nulla nel router. Il router accetta un solo accesso alla volta: la sonda entra al massimo una volta al minuto per un attimo e, se la pagina web del router è aperta, aspetta 5 minuti prima di entrare. Utente e password sono quelli della pagina web del router (senza utente la sonda usa quello che chiede il router, di solito «user») e restano sulla sonda.":
+        ("Optional. For a TP-Link router with a SIM (Archer NX200-Outdoor, NX200 and similar): 4G and 5G signal, traffic and usage in the billing period. The probe only reads, it changes nothing in the router. The router accepts one login at a time: the probe logs in at most once a minute for a moment and, if the router's web page is open, waits 5 minutes before logging in. User and password are those of the router's web page (without a user the probe uses the one the router asks for, usually «user») and stay on the probe.",
+         "Optional. Für einen TP-Link-Router mit SIM (Archer NX200-Outdoor, NX200 und ähnliche): 4G- und 5G-Signal, Verkehr und Verbrauch im Abrechnungszeitraum. Die Sonde liest nur, sie ändert nichts am Router. Der Router erlaubt nur eine Anmeldung gleichzeitig: die Sonde meldet sich höchstens einmal pro Minute kurz an und wartet 5 Minuten, wenn die Weboberfläche des Routers offen ist. Benutzer und Passwort sind die der Weboberfläche des Routers (ohne Benutzer nimmt die Sonde den, den der Router verlangt, meist «user») und bleiben auf der Sonde.",
+         "Facultatif. Pour un routeur TP-Link avec SIM (Archer NX200-Outdoor, NX200 et similaires) : signal 4G et 5G, trafic et consommation de la période. La sonde lit seulement, elle ne change rien dans le routeur. Le routeur n'accepte qu'une connexion à la fois : la sonde se connecte au plus une fois par minute un instant et, si la page web du routeur est ouverte, attend 5 minutes avant de se connecter. L'utilisateur et le mot de passe sont ceux de la page web du routeur (sans utilisateur la sonde prend celui que demande le routeur, en général «user») et restent sur la sonde."),
+    "Collega il router TP-Link": ("Connect the TP-Link router", "TP-Link-Router verbinden", "Connecter le routeur TP-Link"),
+    "Indica l'indirizzo del router TP-Link (es. 192.168.254.1).": ("Enter the address of the TP-Link router (e.g. 192.168.254.1).",
+                                                                   "Gib die Adresse des TP-Link-Routers an (z. B. 192.168.254.1).",
+                                                                   "Indique l'adresse du routeur TP-Link (ex. 192.168.254.1)."),
+    "il router non risponde come un TP-Link con la pagina cifrata (getGDPRParm assente)":
+        ("the router does not answer like a TP-Link with the encrypted page (no getGDPRParm)",
+         "der Router antwortet nicht wie ein TP-Link mit verschlüsselter Seite (kein getGDPRParm)",
+         "le routeur ne répond pas comme un TP-Link à page chiffrée (pas de getGDPRParm)"),
+    "senza password il router non dà i dati: indicala nella pagina della sonda":
+        ("without a password the router gives no data: enter it on the probe's page",
+         "ohne Passwort liefert der Router keine Daten: gib es auf der Seite der Sonde an",
+         "sans mot de passe le routeur ne donne aucune donnée : indique-le sur la page de la sonde"),
+})
 for _it, _tr in ZTE_TEXTS.items():
     for _lang, _text in zip(("en", "de", "fr"), _tr):
         TRANSLATIONS[_lang].setdefault(_it, _text)

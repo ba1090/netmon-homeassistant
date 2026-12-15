@@ -2,7 +2,7 @@
 
 La sonda di netmon dentro Home Assistant, al posto del Raspberry Pi. È lo stesso programma della
 sonda (`probe.py` e la pagina locale): fa i ping ai dispositivi di casa, legge il FRITZ!Box o il router
-4G/5G ZTE, fa gli
+4G/5G ZTE o TP-Link, fa gli
 speedtest e i controlli delle porte chiesti dalla pagina di stato (per i dispositivi scelti anche
 quando il ping fallisce) e manda tutto al tuo server
 NetMon. Avvisi, storico e pagina di stato restano sul server come sempre.
@@ -42,8 +42,8 @@ altri dispositivi si aggiungono come per il Raspberry:
   nome della sonda), oppure
 - dalla **pagina locale** della sonda: pulsante *Apri interfaccia web* dell'add-on, oppure
   `http://IP-DI-HOME-ASSISTANT:8080` (anche `http://homeassistant.local:8080`). Chiede la password
-  del punto 5. Da qui, nella sezione **Router**, si collegano anche il FRITZ!Box (e gli *Altri FRITZ!*) e il
-  router 4G/5G ZTE.
+  del punto 5. Da qui, nella sezione **Router**, si collegano anche il FRITZ!Box (e gli *Altri FRITZ!*) e i
+  router 4G/5G ZTE e TP-Link.
 
 ### Router 4G/5G ZTE (facoltativo)
 
@@ -76,6 +76,21 @@ Nella *Dashboard* compaiono due riquadri in più: **Uso della linea** (download 
 picco delle ultime 24 ore, dati del mese rispetto alla soglia e il grafico) e **Segnale** (RSRP e SINR di 5G e
 4G con la banda e i grafici delle ultime 24 ore). In 5G NSA la parte 5G si attiva solo quando passa
 traffico: a riposo compare *5G: inattivo* con l'ultima lettura e l'ora. Si nascondono da *Visualizza* e si spostano con *Ordine*.
+
+### Router 4G/5G TP-Link (facoltativo)
+
+Per un router TP-Link con SIM e pagina web cifrata (**Archer NX200-Outdoor** e simili) la sonda legge le stesse
+cose dello ZTE: segnale 4G e 5G, traffico e consumo del mese. ZTE e TP-Link si possono collegare insieme, ognuno
+con il suo riquadro, il suo storico e il suo avviso. Nella pagina locale, sezione **Router** → *Router 4G/5G
+TP-Link*: spunta *Collega il router TP-Link*, scrivi l'indirizzo (di solito `192.168.254.1`) e la password della
+pagina web del router, premi *Prova collegamento* e salva. L'utente di solito si lascia vuoto (la sonda usa
+quello che chiede la pagina del router, `user` o `admin`).
+
+Il router tiene un solo accesso alla volta: la sonda entra, legge ed esce subito. Se qualcuno è nella pagina
+web del router, la sonda aspetta 5 minuti prima di entrare (e scollegarlo) e intanto il riquadro mostra gli
+ultimi valori completi con la loro ora. Il consumo del mese è un solo numero, download e upload insieme. Il
+tempo di lettura si sceglie in *Impostazioni → Controlli → Router* (*Router TP-Link: lettura ogni*), almeno 60
+secondi.
 
 ## Differenze rispetto al Raspberry
 

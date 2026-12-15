@@ -8,7 +8,7 @@ con cache, buffer letto e scritto a pezzi.
 Dipendenze (Debian, Raspberry Pi OS e simili): sudo apt install python3-yaml
 (fritzconnection, facoltativa, solo per il FRITZ!Box)
 """
-__version__ = "1.1.20261215-163706"
+__version__ = "1.1.20261215-172941"
 import http.client
 import fcntl
 import ipaddress
@@ -570,6 +570,10 @@ def load_config():
     cfg.setdefault("zte_host", "")
     cfg.setdefault("zte_password", "")
     cfg.setdefault("zte_user", "")           # vuoto: la sonda prova senza utente e con «admin»
+    cfg.setdefault("tplink_enabled", False)  # router 4G/5G TP-Link (Archer NX200-Outdoor e simili): vedi mobile_router()
+    cfg.setdefault("tplink_host", "")
+    cfg.setdefault("tplink_password", "")
+    cfg.setdefault("tplink_user", "")        # vuoto: l'utente che chiede la pagina del router (di solito «user»)
     cfg.setdefault("router_poll", {})        # secondi di lettura per router (id -> s), dal server: vedi router_every()
     cfg.setdefault("devices_max", 30)        # dispositivi controllabili (lo decide l'amministratore)
     cfg.setdefault("traffic_interval", 30)
@@ -617,12 +621,12 @@ ROUTER_POLL_MAX = 3600
 
 def clean_router_poll(rp):
     """Secondi di lettura per router dal server: id dei FRITZ!Box (non «main»: il principale usa
-    traffic_interval) e «zte»; FRITZ 0 = traffico spento oppure 2…3600, ZTE almeno ZTE_MIN_EVERY."""
+    traffic_interval), «zte» e «tplink»; FRITZ 0 = traffico spento oppure 2…3600, router mobili almeno ZTE_MIN_EVERY."""
     out = {}
     for k, v in list((rp or {}).items())[:16]:
         if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, int):
             continue
-        if k == ZTE_BOX:
+        if k in MOBILE:
             out[k] = max(ZTE_MIN_EVERY, min(ROUTER_POLL_MAX, v))
         elif FRITZ_ID_RE.match(k) and k != "main" and (v == 0 or 2 <= v <= ROUTER_POLL_MAX):
             out[k] = v
@@ -631,11 +635,11 @@ def clean_router_poll(rp):
 
 def router_every(cfg, box_id):
     """Ogni quanti secondi leggere un router: il FRITZ!Box principale traffic_interval, gli altri il
-    loro valore (se manca, quello del principale), il router ZTE il suo (almeno ZTE_MIN_EVERY)."""
+    loro valore (se manca, quello del principale), i router mobili (ZTE, TP-Link) il loro (almeno ZTE_MIN_EVERY)."""
     rp = cfg.get("router_poll") if isinstance(cfg.get("router_poll"), dict) else {}
     base = int(cfg.get("traffic_interval") or 0)
-    if box_id == ZTE_BOX:
-        v = rp.get(ZTE_BOX)
+    if box_id in MOBILE:
+        v = rp.get(box_id)
         return max(ZTE_MIN_EVERY, int(v)) if isinstance(v, int) and not isinstance(v, bool) else ZTE_MIN_EVERY
     if box_id == "main":
         return base
@@ -1668,41 +1672,59 @@ def fritz_summaries(cfg, wait=50):
 
 
 ZTE_BOX = "zte"                  # id del router ZTE nello storico del traffico (accanto ai FRITZ!Box)
-_zte = {"key": None, "router": None}
+TPLINK_BOX = "tplink"            # id del router TP-Link, come sopra
+# Router 4G/5G (si possono avere tutti e due): id -> classe della sessione, errore e nome nei messaggi.
+# Le chiavi della configurazione sono «<id>_enabled», «<id>_host», «<id>_password», «<id>_user»; il
+# riepilogo va nel report con la stessa chiave e il traffico nello storico con lo stesso id.
+MOBILE = {ZTE_BOX: ("ZteRouter", "ZteError", "router ZTE"),
+          TPLINK_BOX: ("TplinkRouter", "TplinkError", "router TP-Link")}
+_mobile = {k: {"key": None, "router": None} for k in MOBILE}
+_zte = _mobile[ZTE_BOX]
 _zte_lock = threading.Lock()
 
 
-def zte_router(cfg):
-    """Sessione con il router ZTE della configurazione (la stessa per riepilogo e traffico), o None."""
-    if not cfg.get("zte_enabled") or not valid_host(cfg.get("zte_host") or ""):
+def mobile_router(cfg, kind):
+    """Sessione con il router 4G/5G «kind» della configurazione (la stessa per riepilogo e traffico), o None."""
+    if not cfg.get(f"{kind}_enabled") or not valid_host(cfg.get(f"{kind}_host") or ""):
         return None
-    key = (str(cfg["zte_host"]), str(cfg.get("zte_password") or ""), str(cfg.get("zte_user") or ""))
+    key = (str(cfg[f"{kind}_host"]), str(cfg.get(f"{kind}_password") or ""), str(cfg.get(f"{kind}_user") or ""))
+    st = _mobile[kind]
     with _zte_lock:
-        if _zte["key"] != key:
-            _zte["key"], _zte["router"] = key, sysops.ZteRouter(*key)
-        return _zte["router"]
+        if st["key"] != key:
+            st["key"], st["router"] = key, getattr(sysops, MOBILE[kind][0])(*key)
+            st.pop("last", None)
+        return st["router"]
+
+
+def zte_router(cfg):
+    return mobile_router(cfg, ZTE_BOX)
 
 
 ZTE_MIN_EVERY = 60                 # al router al massimo un riepilogo al minuto, anche con controlli più fitti
 
 
-def zte_summary(cfg):
-    """Riepilogo del router ZTE per il report, None se non configurato. Con controlli più fitti di
-    ZTE_MIN_EVERY si rimanda l'ultimo riepilogo invece di interrogare di nuovo il router."""
-    router = zte_router(cfg)
+def mobile_summary(cfg, kind):
+    """Riepilogo del router 4G/5G «kind» per il report, None se non configurato. Con controlli più
+    fitti di ZTE_MIN_EVERY si rimanda l'ultimo riepilogo invece di interrogare di nuovo il router."""
+    router = mobile_router(cfg, kind)
     if router is None:
         return None
-    last = _zte.get("last")
-    if last and last[0] is router and time.monotonic() - last[1] < router_every(cfg, ZTE_BOX) - 2:
+    st = _mobile[kind]
+    last = st.get("last")
+    if last and last[0] is router and time.monotonic() - last[1] < router_every(cfg, kind) - 2:
         return last[2]
     try:
         out = router.summary()
-        _zte["last"] = (router, time.monotonic(), out)
+        st["last"] = (router, time.monotonic(), out)
         return out
-    except sysops.ZteError as exc:
+    except getattr(sysops, MOBILE[kind][1]) as exc:
         return {"ok": False, "error": str(exc)[:200]}
     except OSError as exc:
         return {"ok": False, "error": "router non raggiungibile: " + str(getattr(exc, "reason", exc))[:150]}
+
+
+def zte_summary(cfg):
+    return mobile_summary(cfg, ZTE_BOX)
 
 
 class TrafficSampler(threading.Thread):
@@ -1732,24 +1754,25 @@ class TrafficSampler(threading.Thread):
     def _sample(self, box, every):
         bid = box["id"]
         try:
-            if bid == ZTE_BOX:
+            if bid in MOBILE:
                 # nessuna richiesta in più al router: i contatori arrivano con il riepilogo (uno al controllo)
                 snap = box["router"].counters_snapshot()
-                if snap is None or snap[0] <= getattr(self, "_zte_seen", 0):
+                seen = self.__dict__.setdefault("_mobile_seen", {})
+                if snap is None or snap[0] <= seen.get(bid, 0):
                     return                            # nessun riepilogo nuovo dall'ultimo campione
-                self._zte_seen = snap[0]
+                seen[bid] = snap[0]
                 now, sent, recv, r_up, r_down = snap
             else:
                 now, sent, recv, r_up, r_down = fritz_for(bid).addon_infos(box)
         except Exception as exc:  # noqa: BLE001
-            if bid != ZTE_BOX:
+            if bid not in MOBILE:
                 fritz_for(bid).failed()
             self._prev.pop(bid, None)
             self._down_until[bid] = time.monotonic() + self.RETRY_AFTER
             if time.time() - self._last_error.get(bid, 0) > 300:      # un messaggio ogni 5 minuti al massimo
                 self._last_error[bid] = time.time()
                 log.error("Lettura del traffico dal %s non riuscita: %s",
-                          "router ZTE" if bid == ZTE_BOX else "FRITZ!Box " + (box["name"] or box["fritz_host"]), exc)
+                          MOBILE[bid][2] if bid in MOBILE else "FRITZ!Box " + (box["name"] or box["fritz_host"]), exc)
             return
         prev = self._prev.get(bid)
         if prev and sent is not None and recv is not None \
@@ -1770,15 +1793,16 @@ class TrafficSampler(threading.Thread):
 
     def run(self):
         """Ogni router con il suo intervallo (router_every): si legge quando è il suo turno. Il router
-        ZTE non si interroga qui: i suoi contatori arrivano con il riepilogo (counters_snapshot)."""
+        ZTE e TP-Link non si interrogano qui: i contatori arrivano con il riepilogo (counters_snapshot)."""
         due = {}                                   # id -> prossimo istante di lettura (monotonic)
         while True:
             cfg = self.cfg or {}
             boxes = [b for b in fritz_boxes(cfg) if b["role"] == "main"]
-            router = _safe(lambda: zte_router(cfg), None)
-            if router is not None:              # router ZTE: stesso storico, id «zte»
-                boxes.append({"id": ZTE_BOX, "name": "ZTE", "router": router})
-            boxes = [b for b in boxes if b["id"] == ZTE_BOX or router_every(cfg, b["id"]) > 0]
+            for kind in MOBILE:                 # router 4G/5G: stesso storico, id «zte» e «tplink»
+                router = _safe(lambda: mobile_router(cfg, kind), None)
+                if router is not None:
+                    boxes.append({"id": kind, "name": MOBILE[kind][2], "router": router})
+            boxes = [b for b in boxes if b["id"] in MOBILE or router_every(cfg, b["id"]) > 0]
             ids = {b["id"] for b in boxes}
             with self._lock:
                 for gone in [k for k in self._samples if k not in ids]:
@@ -1791,7 +1815,7 @@ class TrafficSampler(threading.Thread):
             now = time.monotonic()
             for box in boxes:
                 every = max(2, router_every(cfg, box["id"]))
-                if box["id"] == ZTE_BOX:
+                if box["id"] in MOBILE:
                     every = 10                 # solo il controllo dei contatori già letti: nessuna richiesta
                 if now >= due.get(box["id"], 0) and now >= self._down_until.get(box["id"], 0):
                     self._sample(box, every)
@@ -2801,7 +2825,7 @@ def main():
     last_down, last_ok_log, sent_once = None, 0.0, False
     server_ms = None          # durata dell'ultimo invio riuscito (ms): la pagina la mostra come latenza verso la VM
 
-    fritz_job = zte_job = None
+    fritz_job, mobile_jobs = None, {}
     while True:
         start = time.monotonic()
 
@@ -2820,8 +2844,10 @@ def main():
         devices = cfg["devices"]          # {nome: ip_o_hostname}
         # riepilogo FRITZ!Box in parallelo ai ping (se il precedente è ancora in corso, lo aspetto)
         fritz_job = Background(fritz_summaries, cfg) if fritz_job is None or not fritz_job.is_alive() else fritz_job
-        if cfg.get("zte_enabled"):
-            zte_job = Background(zte_summary, cfg) if zte_job is None or not zte_job.is_alive() else zte_job
+        for kind in MOBILE:                 # router 4G/5G ZTE e TP-Link, ognuno nel suo thread
+            if cfg.get(f"{kind}_enabled"):
+                job = mobile_jobs.get(kind)
+                mobile_jobs[kind] = Background(mobile_summary, cfg, kind) if job is None or not job.is_alive() else job
         cycle += 1
         results = run_pings(devices, cfg, cycle)
         down = [n for n, (ok, _) in results.items() if not ok]
@@ -2853,13 +2879,14 @@ def main():
             payload["fritz"] = fritz
         if fritz_more:
             payload["fritz_boxes"] = fritz_more    # gli altri FRITZ!Box (un server vecchio li ignora)
-        if cfg.get("zte_enabled") and zte_job is not None:
-            try:
-                zte = zte_job.result(timeout=20)
-            except Exception as exc:  # noqa: BLE001
-                zte = {"ok": False, "error": str(exc).replace("FRITZ!Box", "router ZTE")[:200]}
-            if zte is not None:
-                payload["zte"] = zte               # router 4G/5G ZTE (un server vecchio lo ignora)
+        for kind in MOBILE:
+            if cfg.get(f"{kind}_enabled") and mobile_jobs.get(kind) is not None:
+                try:
+                    mob = mobile_jobs[kind].result(timeout=20)
+                except Exception as exc:  # noqa: BLE001
+                    mob = {"ok": False, "error": str(exc).replace("FRITZ!Box", MOBILE[kind][2])[:200]}
+                if mob is not None:
+                    payload[kind] = mob            # router 4G/5G ZTE / TP-Link (un server vecchio lo ignora)
         payload["system"] = _safe(lambda: collect_system(cfg), None)
         if server_ms is not None and isinstance(payload["system"], dict):
             payload["system"]["server_ms"] = server_ms

@@ -18,7 +18,7 @@ installa-sonda.sh --aggiorna. Con un server vecchio si usa l'aggiornamento dei s
 Log e stato degli aggiornamenti li scrive root in SYS_DIR (cartella di root, qui solo letta):
 nella cartella della sonda, scrivibile dal servizio, root non scrive più nulla.
 """
-__version__ = "1.1.20261215-163706"
+__version__ = "1.1.20261215-172941"
 import base64
 import hashlib
 import json
@@ -1064,4 +1064,499 @@ def zte_test(host, password, user=""):
         return {"ok": False, "error": s["login_error"]}
     sig = s.get("nr") or s.get("lte") or {}
     return {"ok": True, "network": zte_network(s.get("network")), "operator": s.get("operator"), "firmware": s.get("firmware"),
+            "rsrp": sig.get("rsrp"), "sinr": sig.get("sinr")}
+
+
+# ---------------------------------------------------------------- router 4G/5G TP-Link (Archer NX200-Outdoor e simili)
+# La pagina web dei router TP-Link con firmware «GDPR» (Archer NX200, NX200-Outdoor, MR…) cifra tutto:
+#   1. POST /cgi/getGDPRParm  ->  var ee="010001"; var nn="…"; var seq="…";  (chiave RSA a 512 bit)
+#   2. la sonda sceglie chiave e vettore AES-128-CBC (16 cifre ciascuno) e li manda firmati con l'accesso:
+#      POST /cgi_gdpr?9  «sign=<RSA>\r\ndata=<AES base64>\r\n», dove data è il JSON
+#      {"data":{"UserName":b64,"Passwd":b64,"Action":"1",…},"operation":"cgi","oid":"/cgi/login"}
+#      e sign è RSA senza riempimento, a blocchi di 64 byte, di «key=K&iv=I&h=MD5(utente+password)&s=seq+len(data)»
+#      (senza key e iv nelle richieste successive). Risposta cifrata «$.ret=0;» o «$.ret=71233;» (password).
+#   3. GET / con il cookie JSESSIONID dà il token (var token="…") per l'intestazione TokenID.
+#   4. letture: JSON {"data":{campo:"",…,"stack":…},"operation":"go"|"gl","oid":"DEV2_…"} cifrato allo stesso modo.
+# Il router tiene un solo accesso alla volta: la sonda entra, legge e fa logout. Se qualcuno è già nella
+# pagina del router (/cgi/getBusy: isLogined=1) aspetta TPLINK_YIELD secondi prima di entrare (e scollegarlo).
+# L'AES è scritto qui in Python puro: la sonda non ha librerie di cifratura e le risposte sono piccole.
+TPLINK_LOGIN_RETRY = 900       # password rifiutata: si riprova solo dopo 15 minuti (il router blocca dopo pochi errori)
+TPLINK_YIELD = ZTE_YIELD       # qualcuno è nella pagina web del router: la sonda non entra per 5 minuti
+TPLINK_MAX_RESPONSE = 256 * 1024
+TPLINK_SLOW = 600              # firmware, operatore e interfaccia Internet: si rileggono ogni 10 minuti
+TPLINK_RESULTS = {
+    "71233": "utente o password non accettati dal router",
+    "71234": "accesso rifiutato dal router (richiesta non valida)",
+}
+
+
+class TplinkError(Exception):
+    pass
+
+
+def _aes_tables():
+    sbox, inv = [0] * 256, [0] * 256
+    p = q = 1
+    while True:                                   # generatore 3 e il suo inverso, come nello standard AES
+        p ^= ((p << 1) ^ (0x1B if p & 0x80 else 0)) & 0xFF
+        q ^= q << 1
+        q ^= q << 2
+        q ^= q << 4
+        q &= 0xFF
+        if q & 0x80:
+            q ^= 0x09
+        x = q ^ (q << 1 | q >> 7) ^ (q << 2 | q >> 6) ^ (q << 3 | q >> 5) ^ (q << 4 | q >> 4)
+        x = (x ^ 0x63) & 0xFF
+        sbox[p], inv[x] = x, p
+        if p == 1:
+            break
+    sbox[0], inv[0x63] = 0x63, 0
+    return sbox, inv
+
+
+_AES_SBOX, _AES_INV = _aes_tables()
+
+
+def _xt(a):
+    return ((a << 1) ^ 0x1B) & 0xFF if a & 0x80 else a << 1
+
+
+_AES_MUL = {m: [0] * 256 for m in (9, 11, 13, 14)}
+for _a in range(256):
+    _a2 = _xt(_a)
+    _a4 = _xt(_a2)
+    _a8 = _xt(_a4)
+    _AES_MUL[9][_a], _AES_MUL[11][_a] = _a8 ^ _a, _a8 ^ _a2 ^ _a
+    _AES_MUL[13][_a], _AES_MUL[14][_a] = _a8 ^ _a4 ^ _a, _a8 ^ _a4 ^ _a2
+
+
+class _Aes128:
+    """AES-128 a blocchi (FIPS-197), solo per le richieste ai router TP-Link."""
+
+    def __init__(self, key):
+        if len(key) != 16:
+            raise ValueError("chiave AES di 16 byte")
+        w = [list(key[i:i + 4]) for i in range(0, 16, 4)]
+        rcon = 1
+        for i in range(4, 44):
+            t = list(w[i - 1])
+            if i % 4 == 0:
+                t = [_AES_SBOX[b] for b in t[1:] + t[:1]]
+                t[0] ^= rcon
+                rcon = _xt(rcon)
+            w.append([a ^ b for a, b in zip(w[i - 4], t)])
+        self.rk = [sum(w[r * 4:r * 4 + 4], []) for r in range(11)]
+
+    def encrypt(self, block):
+        s = [a ^ b for a, b in zip(block, self.rk[0])]
+        for r in range(1, 11):
+            s = [_AES_SBOX[b] for b in s]
+            s = [s[(i + 4 * (i % 4)) % 16] for i in range(16)]          # ShiftRows
+            if r < 10:
+                m = []
+                for c in range(0, 16, 4):
+                    a = s[c:c + 4]
+                    t = a[0] ^ a[1] ^ a[2] ^ a[3]
+                    m += [a[i] ^ t ^ _xt(a[i] ^ a[(i + 1) % 4]) for i in range(4)]
+                s = m
+            s = [a ^ b for a, b in zip(s, self.rk[r])]
+        return bytes(s)
+
+    def decrypt(self, block):
+        m9, m11, m13, m14 = _AES_MUL[9], _AES_MUL[11], _AES_MUL[13], _AES_MUL[14]
+        s = [a ^ b for a, b in zip(block, self.rk[10])]
+        for r in range(9, -1, -1):
+            s = [_AES_INV[s[(i - 4 * (i % 4)) % 16]] for i in range(16)]   # InvShiftRows e InvSubBytes
+            s = [a ^ b for a, b in zip(s, self.rk[r])]
+            if r:
+                m = []
+                for c in range(0, 16, 4):
+                    a0, a1, a2, a3 = s[c:c + 4]
+                    m += [m14[a0] ^ m11[a1] ^ m13[a2] ^ m9[a3], m9[a0] ^ m14[a1] ^ m11[a2] ^ m13[a3],
+                          m13[a0] ^ m9[a1] ^ m14[a2] ^ m11[a3], m11[a0] ^ m13[a1] ^ m9[a2] ^ m14[a3]]
+                s = m
+        return bytes(s)
+
+
+def aes_cbc_encrypt(key, iv, data):
+    """AES-128-CBC con riempimento PKCS#7 (come CryptoJS nella pagina del router)."""
+    aes, n = _Aes128(key), 16 - len(data) % 16
+    data, prev, out = data + bytes([n]) * n, iv, bytearray()
+    for i in range(0, len(data), 16):
+        prev = aes.encrypt(bytes(a ^ b for a, b in zip(data[i:i + 16], prev)))
+        out += prev
+    return bytes(out)
+
+
+def aes_cbc_decrypt(key, iv, data):
+    if not data or len(data) % 16:
+        raise ValueError("dati AES non validi")
+    aes, prev, out = _Aes128(key), iv, bytearray()
+    for i in range(0, len(data), 16):
+        blk = data[i:i + 16]
+        out += bytes(a ^ b for a, b in zip(aes.decrypt(blk), prev))
+        prev = blk
+    n = out[-1]
+    if not 1 <= n <= 16 or out[-n:] != bytes([n]) * n:
+        raise ValueError("chiave AES sbagliata (riempimento non valido)")
+    return bytes(out[:-n])
+
+
+def tplink_rsa(text, nn, ee):
+    """RSA senza riempimento come la pagina del router: blocchi della lunghezza della chiave, zeri in coda."""
+    n, e = int(nn, 16), int(ee, 16)
+    nb = (n.bit_length() + 7) // 8
+    raw = text.encode()
+    return "".join(format(pow(int.from_bytes(raw[i:i + nb].ljust(nb, b"\0"), "big"), e, n), f"0{nb * 2}x")
+                   for i in range(0, len(raw), nb))
+
+
+def _tp_num(v, lo, hi, div=1):
+    x = _zte_num(v, -1e18, 1e18)
+    if x is None:
+        return None
+    x = round(x / div, 1)
+    return x if lo <= x <= hi else None
+
+
+def tplink_cells(cells):
+    """Celle in uso (cellConnectionStatus 1) dalla lista DEV2_LTE_SERVING_CELL_INFO: (4G, 5G, altre 4G).
+    networkType 3/7 = LTE, 8 = 5G NR; SNR e SSSINR in decimi di dB, banda di larghezza in kHz."""
+    lte, nr, more = None, None, []
+    for c in cells or []:
+        if not isinstance(c, dict) or str(c.get("cellConnectionStatus")) != "1":
+            continue
+        kind = str(c.get("networkType"))
+        if kind == "8" and nr is None:
+            nr = c
+        elif kind in ("3", "7"):
+            if lte is None:
+                lte = c
+            else:
+                more.append(c)
+    return lte, nr, more
+
+
+def _tp_cell_id(v):
+    v = _zte_text(v, 20)
+    return "" if v in ("", "0", "268435455", "4294967295") else v      # 0xFFFFFFF: cella non nota
+
+
+def tplink_summary_from(link, cells, intf, prof=None, info=None, ip=""):
+    """Riepilogo per il server, nello stesso formato del router ZTE (i campi mancanti restano None)."""
+    lte, nr, more = tplink_cells(cells)
+    lsig = {}
+    if lte:
+        lsig = {"rsrp": _tp_num(lte.get("RSRP"), -160, -20), "rsrq": _tp_num(lte.get("RSRQ"), -40, 10),
+                "sinr": _tp_num(lte.get("SNR"), -30, 60, 10), "rssi": _tp_num(lte.get("RSSI"), -130, 0),
+                "band": _zte_text(lte.get("band"), 10), "pci": _zte_text(lte.get("PCI"), 10)}
+    nsig = {}
+    if nr:
+        band = _zte_text(nr.get("band"), 10)
+        nsig = {"rsrp": _tp_num(nr.get("SSRSRP"), -160, -20), "rsrq": _tp_num(nr.get("SSRSRQ"), -40, 10),
+                "sinr": _tp_num(nr.get("SSSINR"), -30, 60, 10),
+                "band": ("n" + band) if band.isdigit() and band != "0" else band, "pci": _zte_text(nr.get("PCI"), 10)}
+    kind = str((link or {}).get("networkType") or "")
+    if nr and lte:
+        network = "5G NSA"
+    elif nr or kind == "8":
+        network = "5G SA" if not lte else "5G NSA"
+    elif kind == "7":
+        network = "4G+"
+    elif kind == "3" or lte:
+        network = "4G"
+    elif kind in ("2", "4"):
+        network = "3G"
+    else:
+        network = ""
+    rx, tx = _zte_int((intf or {}).get("curRxSpeed")), _zte_int((intf or {}).get("curTxSpeed"))
+    total = _zte_int(str((intf or {}).get("totalStatistics") or "").split(".")[0])
+    limit = None
+    if str((intf or {}).get("enableDataLimit")) == "1":
+        mb = _zte_num((intf or {}).get("dataLimit"), 1, 1e12)      # la pagina del router lo scrive in MB
+        if mb:
+            limit = {"kind": "data", "bytes": int(mb * 1024 * 1024),
+                     "alert_pct": _zte_num((intf or {}).get("warningPercent"), 1, 100)}
+    bands = [_zte_text(c.get("band"), 6) for c in ([lte] + more if lte else [])]
+    out = {
+        "ok": True,
+        "firmware": _zte_text((info or {}).get("softwareVersion"), 60),
+        "operator": _zte_text((prof or {}).get("ispName") or (prof or {}).get("spn")),
+        "network": network,
+        "connected": None,
+        "ip": _zte_text(ip, 64),
+        "roaming": str((link or {}).get("roamingStatus") or "0") not in ("0", ""),
+        "bars": None,
+        "cell": _tp_cell_id((nr or {}).get("cid")) or _tp_cell_id((lte or {}).get("cid")),
+        "ca": "+".join("B" + b for b in bands if b) if len(bands) > 1 else "",
+        "lte": {k: v for k, v in lsig.items() if v not in (None, "")},
+        "nr": {k: v for k, v in nsig.items() if v not in (None, "")},
+        "rate_down": rx * 8 if rx is not None else None, "rate_up": tx * 8 if tx is not None else None,
+        "connection_uptime": None,
+        # il router conta il periodo (dal giorno di rinnovo) in un solo numero, download e upload insieme
+        "month_down": total, "month_up": None, "month_time": None,
+        "limit": limit,
+    }
+    if str((link or {}).get("simStatus") or "3") not in ("3", "5"):
+        out["login_error"] = "SIM non pronta nel router (controlla la SIM e il PIN)"
+    return out
+
+
+class TplinkRouter:
+    """Il router TP-Link della configurazione: accesso, lettura e logout a ogni riepilogo (una richiesta
+    alla volta). Stessa interfaccia di ZteRouter per il riepilogo e il campionatore del traffico."""
+
+    def __init__(self, host, password, user="", timeout=8):
+        import threading as _t
+        self.host, self.password, self.timeout = str(host), str(password or ""), timeout
+        self.user = str(user or "").strip()
+        self.lock = _t.Lock()
+        self.cookies = {}
+        self.token = ""
+        self.key = self.iv = self.nn = self.ee = self.h = ""
+        self.seq = 0
+        self.logged_in = False           # la nostra sessione è (forse) ancora aperta nel router
+        self.bad_until = 0.0             # dopo una password rifiutata, niente tentativi fino a qui
+        self.down_until, self.backoff = 0.0, 0
+        self.busy_since = 0.0            # da quando qualcuno è nella pagina web del router
+        self.last_good = None            # ultimo riepilogo completo, con l'istante
+        self.snapshot = None             # ultimi contatori del traffico letti con il riepilogo
+        self.slow = None                 # (istante, info, operatore, stack dell'interfaccia Internet, IP)
+        self.login_error = None
+
+    # ---- HTTP
+    def _hostport(self):
+        import ipaddress
+        try:
+            return f"[{self.host}]" if ipaddress.ip_address(self.host).version == 6 else self.host
+        except ValueError:
+            return self.host                # nome o indirizzo IPv4 (eventualmente con la porta)
+
+    def _http(self, method, path, body=b"", headers=None, auth=True):
+        """Richiesta al router. auth=False: senza il cookie della sessione (getBusy e getGDPRParm con il
+        cookie di una sessione aperta rispondono 406)."""
+        import http.client
+        c = http.client.HTTPConnection(self._hostport(), timeout=self.timeout)
+        h = {"Referer": f"http://{self._hostport()}/", "Content-Type": "text/plain", "User-Agent": "netmon"}
+        if self.cookies and auth:
+            h["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        h.update(headers or {})
+        try:
+            c.request(method, path, body=body, headers=h)
+            r = c.getresponse()
+            for k, v in r.getheaders():
+                if k.lower() == "set-cookie" and "=" in v.split(";")[0]:
+                    a, b = v.split(";")[0].split("=", 1)
+                    self.cookies[a.strip()] = b.strip()
+            data = r.read(TPLINK_MAX_RESPONSE + 1)
+            status = r.status
+        except http.client.HTTPException as exc:
+            raise TplinkError(f"risposta HTTP del router non valida ({type(exc).__name__})") from None
+        finally:
+            c.close()
+        if len(data) > TPLINK_MAX_RESPONSE:
+            raise TplinkError("risposta del router troppo grande")
+        if status != 200:
+            raise TplinkError(f"il router risponde con l'errore HTTP {status}")
+        return data.decode("utf-8", "replace")
+
+    def _enc(self, text, login=False):
+        data = base64.b64encode(aes_cbc_encrypt(self.key.encode(), self.iv.encode(), text.encode())).decode()
+        sig = (f"key={self.key}&iv={self.iv}&" if login else "") + f"h={self.h}&s={self.seq + len(data)}"
+        return f"sign={tplink_rsa(sig, self.nn, self.ee)}\r\ndata={data}\r\n".encode()
+
+    def _dec(self, text):
+        try:
+            return aes_cbc_decrypt(self.key.encode(), self.iv.encode(), base64.b64decode(text.strip())).decode("utf-8", "replace")
+        except (ValueError, TypeError):
+            raise TplinkError("risposta del router non decifrabile (sessione scaduta?)") from None
+
+    # ---- accesso
+    @staticmethod
+    def _js(text, name):
+        """Valore di «var nome="…";» o «$.ret=…;» nel testo JavaScript del router, None se manca."""
+        m = re.search(r'(?<![\w$.])' + re.escape(name) + r'\s*=\s*"?([^";\r\n]*)"?\s*;', text)
+        return m.group(1) if m else None
+
+    def busy(self):
+        """True se qualcuno ha un accesso aperto nella pagina web del router."""
+        return self._js(self._http("POST", "/cgi/getBusy", auth=False), "isLogined") == "1"
+
+    def _login(self):
+        import secrets
+        page = self._http("GET", "/", auth=False)
+        if self._js(page, "forbidFlag") == "1":
+            raise TplinkError("troppi tentativi sbagliati: il router ha bloccato l'accesso per qualche minuto")
+        user = self.user or ("admin" if self._js(page, "adminType") == "admin" else "user")
+        t = self._http("POST", "/cgi/getGDPRParm", auth=False)
+        ee, nn, seq = self._js(t, "ee"), self._js(t, "nn"), self._js(t, "seq")
+        if not (ee and nn and seq and seq.isdigit() and re.fullmatch(r"[0-9A-Fa-f]{64,1024}", nn)):
+            raise TplinkError("il router non risponde come un TP-Link con la pagina cifrata (getGDPRParm assente)")
+        self.ee, self.nn, self.seq = ee, nn, int(seq)
+        self.key = "".join(secrets.choice("0123456789") for _ in range(16))
+        self.iv = "".join(secrets.choice("0123456789") for _ in range(16))
+        self.h = hashlib.md5((user + self.password).encode()).hexdigest()
+        self.cookies, self.token = {}, ""
+        body = {"data": {"UserName": base64.b64encode(user.encode()).decode(),
+                         "Passwd": base64.b64encode(self.password.encode()).decode(), "Action": "1",
+                         "stack": "0,0,0,0,0,0", "pstack": "0,0,0,0,0,0"},
+                "operation": "cgi", "oid": "/cgi/login"}
+        self.logged_in = True            # da qui la sessione può esistere: il logout si fa comunque
+        r = self._dec(self._http("POST", "/cgi_gdpr?9", self._enc(json.dumps(body, separators=(",", ":")) + "\r\n", True),
+                                 {"TokenID": ""}))
+        ret = self._js(r, "$.ret") or ""
+        if ret != "0":
+            self.login_error = TPLINK_RESULTS.get(ret, f"accesso rifiutato dal router (risposta {ret or 'vuota'})")
+            if ret == "71233" and not self.user:
+                self.login_error += f" (utente «{user}»)"
+            self.bad_until = time.monotonic() + TPLINK_LOGIN_RETRY
+            raise TplinkError(self.login_error)
+        self.login_error = None
+        self.token = self._js(self._http("GET", "/"), "token") or ""
+        if not self.token:
+            raise TplinkError("accesso riuscito ma il router non dà il token della sessione")
+
+    def _logout(self):
+        if not self.logged_in:
+            return
+        try:
+            body = {"data": {"stack": "0,0,0,0,0,0", "pstack": "0,0,0,0,0,0"}, "operation": "cgi", "oid": "/cgi/logout"}
+            self._http("POST", "/cgi_gdpr?9", self._enc(json.dumps(body, separators=(",", ":")) + "\r\n"),
+                       {"TokenID": self.token})
+            self.logged_in = False
+        except (OSError, TplinkError):
+            pass                          # resta logged_in: al prossimo giro non conta come «altro accesso»
+        self.cookies, self.token = {}, ""
+
+    def dm(self, op, oid, fields=(), stack="0,0,0,0,0,0"):
+        """Lettura di un oggetto (op «go») o di una lista («gl») del router: dict o lista di dict."""
+        data = {f: "" for f in fields}
+        data.update({"stack": stack, "pstack": "0,0,0,0,0,0"})
+        body = json.dumps({"data": data, "operation": op, "oid": oid}, separators=(",", ":")) + "\r\n"
+        text = self._dec(self._http("POST", "/cgi_gdpr?9", self._enc(body), {"TokenID": self.token}))
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            raise TplinkError(f"risposta del router non valida per {oid}") from None
+        if not isinstance(obj, dict) or obj.get("success") is not True:
+            raise TplinkError(f"il router rifiuta la lettura di {oid} (errore {obj.get('errorcode') if isinstance(obj, dict) else '?'})")
+        out = obj.get("data")
+        if op == "gl":
+            return [x for x in out if isinstance(x, dict)] if isinstance(out, list) else []
+        return out if isinstance(out, dict) else {}
+
+    def _wan(self):
+        """Interfaccia Internet (quella mobile, non la LAN, attiva) e il suo indirizzo IPv4."""
+        stack = None
+        for it in self.dm("gl", "DEV2_IP_INTF", ("status", "X_TP_ConnType", "X_TP_ConnName")):
+            if str(it.get("status")) == "Up" and str(it.get("X_TP_ConnType") or "").upper() != "LAN":
+                stack = str(it.get("stack") or "")
+                break
+        ip = ""
+        if stack:
+            first = stack.split(",")[0]
+            for a in self.dm("gl", "DEV2_IP_INTF_V4ADDR", ("IPAddress",)):
+                if str(a.get("stack") or "").split(",")[0] == first and a.get("IPAddress") not in ("", "0.0.0.0"):
+                    ip = str(a["IPAddress"])
+                    break
+        return stack, ip
+
+    def _read(self):
+        now = time.monotonic()
+        if not self.slow or now - self.slow[0] > TPLINK_SLOW:
+            info = self.dm("go", "DEV2_DEV_INFO", ("softwareVersion", "modelName"))
+            prof = self.dm("go", "DEV2_LTE_PROF_STAT", ("ispName", "spn"), "1,0,0,0,0,0")
+            try:
+                stack, ip = self._wan()
+            except TplinkError:
+                stack, ip = None, ""
+            self.slow = (now, info, prof, stack, ip)
+        _, info, prof, stack, ip = self.slow
+        link = self.dm("go", "DEV2_LTE_LINK_CFG", ("simStatus", "networkType", "roamingStatus", "connectStatus"),
+                       "1,0,0,0,0,0")
+        cells = self.dm("gl", "DEV2_LTE_SERVING_CELL_INFO",
+                        ("networkType", "cellConnectionStatus", "band", "cid", "PCI", "RSRP", "RSRQ", "SNR",
+                         "RSSI", "SSRSRP", "SSRSRQ", "SSSINR"))
+        intf = self.dm("go", "DEV2_XTP_LTE_INTF_CFG",
+                       ("curRxSpeed", "curTxSpeed", "totalStatistics", "enableDataLimit", "dataLimit", "warningPercent"),
+                       "1,0,0,0,0,0")
+        out = tplink_summary_from(link, cells, intf, prof, info, ip)
+        if stack:
+            try:
+                st = self.dm("go", "DEV2_IP_INTF_STATS", ("bytesSent", "bytesReceived"), stack)
+                tx, rx = _zte_int(st.get("bytesSent")), _zte_int(st.get("bytesReceived"))
+                if tx is not None and rx is not None:
+                    self.snapshot = (time.time(), tx, rx, _zte_int(intf.get("curTxSpeed")), _zte_int(intf.get("curRxSpeed")))
+                    out["connected"] = True
+            except TplinkError:
+                self.slow = None           # interfaccia cambiata: si cerca di nuovo al prossimo giro
+        return out
+
+    def _stale(self, note):
+        """Ultimo riepilogo completo (al massimo di un'ora fa) con la sua ora e la nota, o solo la nota."""
+        if self.last_good and time.time() - self.last_good[0] < 3600:
+            when, good = self.last_good
+            return {**good, "stale_at": when, "login_error": note}
+        return {"ok": True, "login_error": note, "lte": {}, "nr": {}}
+
+    def summary(self):
+        with self.lock:
+            now = time.monotonic()
+            if now < self.down_until:
+                raise TplinkError(f"il router non rispondeva: nuova prova tra {max(1, round((self.down_until - now) / 60))} min")
+            if not self.password:
+                return self._stale("senza password il router non dà i dati: indicala nella pagina della sonda")
+            if now < self.bad_until:
+                return self._stale(self.login_error or TPLINK_RESULTS["71233"])
+            try:
+                # Un solo accesso alla volta: se qualcuno (non la sonda) è nella pagina del router, la sonda
+                # aspetta TPLINK_YIELD secondi; poi entra comunque (chi è dentro viene scollegato).
+                if self.busy() and not self.logged_in:
+                    if not self.busy_since:
+                        self.busy_since = now
+                    if now - self.busy_since < TPLINK_YIELD:
+                        self._ok()
+                        left = max(1, round((TPLINK_YIELD - (now - self.busy_since)) / 60))
+                        return self._stale("la pagina web del router è aperta da un altro accesso: per non "
+                                           f"scollegarlo la sonda non entra per {left} min")
+                self.busy_since = 0.0
+                try:
+                    self._login()
+                    out = self._read()
+                finally:
+                    self._logout()
+                self._ok()
+                self.last_good = (time.time(), out)
+                return out
+            except TplinkError as exc:
+                self._ok()
+                if self.login_error and str(exc) == self.login_error:
+                    return self._stale(self.login_error)
+                raise
+            except OSError:
+                self.backoff = min(ZTE_BACKOFF_MAX, max(ZTE_BACKOFF_MIN, self.backoff * 2))
+                self.down_until = time.monotonic() + self.backoff
+                raise
+
+    def _ok(self):
+        self.backoff = 0
+
+    def counters_snapshot(self):
+        """Ultimi contatori letti dal riepilogo (istante, byte inviati, ricevuti, velocità), o None."""
+        return self.snapshot
+
+
+def tplink_test(host, password, user=""):
+    """Prova dalla pagina locale: accesso e un riepilogo, oppure il motivo dell'errore."""
+    try:
+        s = TplinkRouter(host, password, user).summary()
+    except TplinkError as exc:
+        return {"ok": False, "error": str(exc)}
+    except OSError as exc:
+        reason = getattr(exc, "reason", exc)
+        return {"ok": False, "error": f"router non raggiungibile a questo indirizzo ({_zte_text(reason, 80)})"}
+    if s.get("login_error"):
+        return {"ok": False, "error": s["login_error"]}
+    sig = s.get("nr") or s.get("lte") or {}
+    return {"ok": True, "network": s.get("network"), "operator": s.get("operator"), "firmware": s.get("firmware"),
             "rsrp": sig.get("rsrp"), "sinr": sig.get("sinr")}

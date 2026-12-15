@@ -18,7 +18,7 @@ installa-sonda.sh --aggiorna. Con un server vecchio si usa l'aggiornamento dei s
 Log e stato degli aggiornamenti li scrive root in SYS_DIR (cartella di root, qui solo letta):
 nella cartella della sonda, scrivibile dal servizio, root non scrive più nulla.
 """
-__version__ = "1.1.20261215-172941"
+__version__ = "1.1.20261215-233424"
 import base64
 import hashlib
 import json
@@ -793,10 +793,11 @@ def zte_summary_from(data):
            "sinr": _zte_num(data.get("lte_snr"), -30, 60),
            "rssi": _zte_num(data.get("lte_rssi") or data.get("rssi"), -130, 0),
            "band": _zte_text(data.get("lte_ca_pcell_band") or data.get("wan_active_band"), 20),
-           "pci": _zte_text(data.get("lte_pci"), 10)}
+           "pci": _zte_text(data.get("lte_pci"), 10), "cell": _zte_text(data.get("cell_id"), 20)}
     nr = {"rsrp": _zte_num(data.get("Z5g_rsrp"), -160, -20), "rsrq": _zte_num(data.get("Z5g_rsrq"), -40, 10),
           "sinr": _zte_num(data.get("Z5g_SINR") or data.get("Z5g_snr"), -30, 60),
-          "band": _zte_text(data.get("nr5g_action_band"), 20), "pci": _zte_text(data.get("nr5g_pci"), 10)}
+          "band": _zte_text(data.get("nr5g_action_band"), 20), "pci": _zte_text(data.get("nr5g_pci"), 10),
+          "cell": _zte_text(data.get("nr5g_cell_id"), 20)}
     ppp = str(data.get("ppp_status") or "")
     rx, tx = _zte_int(data.get("realtime_rx_thrpt")), _zte_int(data.get("realtime_tx_thrpt"))
     out = {
@@ -1249,13 +1250,15 @@ def tplink_summary_from(link, cells, intf, prof=None, info=None, ip=""):
     if lte:
         lsig = {"rsrp": _tp_num(lte.get("RSRP"), -160, -20), "rsrq": _tp_num(lte.get("RSRQ"), -40, 10),
                 "sinr": _tp_num(lte.get("SNR"), -30, 60, 10), "rssi": _tp_num(lte.get("RSSI"), -130, 0),
-                "band": _zte_text(lte.get("band"), 10), "pci": _zte_text(lte.get("PCI"), 10)}
+                "band": _zte_text(lte.get("band"), 10), "pci": _zte_text(lte.get("PCI"), 10),
+                "cell": _tp_cell_id(lte.get("cid"))}
     nsig = {}
     if nr:
         band = _zte_text(nr.get("band"), 10)
         nsig = {"rsrp": _tp_num(nr.get("SSRSRP"), -160, -20), "rsrq": _tp_num(nr.get("SSRSRQ"), -40, 10),
                 "sinr": _tp_num(nr.get("SSSINR"), -30, 60, 10),
-                "band": ("n" + band) if band.isdigit() and band != "0" else band, "pci": _zte_text(nr.get("PCI"), 10)}
+                "band": ("n" + band) if band.isdigit() and band != "0" else band, "pci": _zte_text(nr.get("PCI"), 10),
+                "cell": _tp_cell_id(nr.get("cid"))}
     kind = str((link or {}).get("networkType") or "")
     if nr and lte:
         network = "5G NSA"

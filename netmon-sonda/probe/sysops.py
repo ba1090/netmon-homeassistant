@@ -18,7 +18,7 @@ installa-sonda.sh --aggiorna. Con un server vecchio si usa l'aggiornamento dei s
 Log e stato degli aggiornamenti li scrive root in SYS_DIR (cartella di root, qui solo letta):
 nella cartella della sonda, scrivibile dal servizio, root non scrive più nulla.
 """
-__version__ = "1.1.20261216-000037"
+__version__ = "1.1.20261216-184839"
 import base64
 import hashlib
 import json
@@ -390,7 +390,7 @@ def zipupdate_log(max_chars: int = 6000) -> str:
 UPLOAD_MANIFEST = os.path.join(STATE_DIR, "upload", "package.manifest")
 UPLOAD_SIG = os.path.join(STATE_DIR, "upload", "package.sig")
 MAX_PACKAGE = 10 * 1024 * 1024
-PACKAGE_MANIFEST_RE = re.compile(r"([0-9a-f]{64})  netmon\.zip\nversion (\d+\.\d+\.\d{8}-\d{6})\n")
+PACKAGE_MANIFEST_RE = re.compile(r"([0-9a-f]{64})  netmon\.zip\nversion (\d+\.\d+\.\d{8}[-.]\d{6})\n")
 
 
 class NoPackage(Exception):

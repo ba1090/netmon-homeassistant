@@ -8,7 +8,7 @@ con cache, buffer letto e scritto a pezzi.
 Dipendenze (Debian, Raspberry Pi OS e simili): sudo apt install python3-yaml
 (fritzconnection, facoltativa, solo per il FRITZ!Box)
 """
-__version__ = "1.2.20261216.221603"
+__version__ = "1.2.20261225.110300"
 import http.client
 import fcntl
 import ipaddress
@@ -1207,6 +1207,7 @@ def parse_mesh(topo, by_mac=None):
 
 
 NETDEV_MAX = 200          # dispositivi dell'elenco «Dispositivi in rete» inviati al server
+GUEST_HOSTS_MAX = 100     # ospiti noti al FRITZ!Box, anche scollegati, inviati al server
 
 
 def net_devices(hosts, by_mac):
@@ -1237,6 +1238,25 @@ def net_devices(hosts, by_mac):
                     "guest": h.get("X_AVM-DE_Guest") in TRUE})
     out.sort(key=lambda d: (not d["on"], d["name"].lower()))
     return out[:NETDEV_MAX]
+
+
+GUEST_NET = "192.168.189."      # rete ospiti del FRITZ!Box, sempre questa
+
+
+def guest_hosts(hosts):
+    """Ospiti noti al FRITZ!Box, anche scollegati: MAC, nome e ultimo IP. Il server li usa per dare un
+    nome agli ospiti in «Non avvisare per questi dispositivi» senza aspettare che si ricolleghino.
+    Solo gli ospiti: dei dispositivi di casa il MAC non esce dalla sonda."""
+    out = []
+    for h in hosts or []:
+        if not isinstance(h, dict):
+            continue
+        mac = str(h.get("MACAddress") or h.get("mac") or "").upper()
+        ip = str(h.get("IPAddress") or h.get("ip") or "")[:45]
+        name = str(h.get("HostName") or h.get("name") or "")[:60]
+        if mac and (name or ip) and (h.get("X_AVM-DE_Guest") in TRUE or ip.startswith(GUEST_NET)):
+            out.append({"mac": mac, "name": name, "ip": ip})
+    return out[:GUEST_HOSTS_MAX]
 
 
 def fiber_active(values):
@@ -1458,6 +1478,7 @@ class Fritz:
             # dispositivi in rete: l'elenco del FRITZ!Box completato con la mesh (anche senza mesh)
             if self.host_list:
                 data["netdev"] = _soft(lambda: net_devices(self.host_list, by_mac), None)
+                data["guest_hosts"] = _soft(lambda: guest_hosts(self.host_list), None)
         if (self.fiber_at is None or mono - self.fiber_at > MESH_EVERY) and not late():
             self.fiber_at = mono
             fiber = _soft(lambda: self._fiber(fc), None)

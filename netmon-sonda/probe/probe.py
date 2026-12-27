@@ -8,7 +8,7 @@ con cache, buffer letto e scritto a pezzi.
 Dipendenze (Debian, Raspberry Pi OS e simili): sudo apt install python3-yaml
 (fritzconnection, facoltativa, solo per il FRITZ!Box)
 """
-__version__ = "1.2.20261225.110300"
+__version__ = "1.2.20261227.115537"
 import http.client
 import fcntl
 import ipaddress
@@ -2443,7 +2443,7 @@ SCAN_PORTS = {
     143: ("IMAP", "bassa", "posta senza cifratura"),
     161: ("SNMP", "media", "gestione di rete: spesso con password predefinite"),
     443: ("HTTPS", "info", "pagina web cifrata"),
-    445: ("SMB", "media", "condivisione file Windows: tienila solo se serve"),
+    445: ("SMB", "media", "condivisione file Windows: tienila solo se necessaria"),
     502: ("Modbus", "alta", "protocollo industriale senza autenticazione"),
     554: ("RTSP", "media", "flusso video (telecamere)"),
     631: ("IPP", "bassa", "stampante"),

@@ -8,7 +8,7 @@ con cache, buffer letto e scritto a pezzi.
 Dipendenze (Debian, Raspberry Pi OS e simili): sudo apt install python3-yaml
 (fritzconnection, facoltativa, solo per il FRITZ!Box)
 """
-__version__ = "1.2.20261227.115537"
+__version__ = "1.2.20261228.080516"
 import http.client
 import fcntl
 import ipaddress
@@ -2049,6 +2049,28 @@ def static_info():
     return _static
 
 
+_cpu_prev = {}
+
+
+def _cpu_pct():
+    """Uso reale della CPU (0-100 %) dall'ultima chiamata, letto da /proc/stat: tempo non inattivo
+    diviso per il tempo totale di tutti i core. Il load average conta anche i processi in coda e in
+    attesa del disco e può superare il 100 %. Alla prima chiamata non c'è un intervallo: None."""
+    first = (_read("/proc/stat", "") or "").split("\n", 1)[0].split()
+    if len(first) < 5 or first[0] != "cpu":
+        return None
+    vals = [int(x) for x in first[1:9] if x.isdigit()]   # user nice system idle iowait irq softirq steal
+    if len(vals) < 4:
+        return None
+    total, idle = sum(vals), vals[3] + (vals[4] if len(vals) > 4 else 0)
+    prev = dict(_cpu_prev)
+    _cpu_prev.update(total=total, idle=idle)
+    dt = total - prev.get("total", total)
+    if not prev or dt <= 0:
+        return None
+    return round(max(0.0, min(100.0, (dt - (idle - prev["idle"])) / dt * 100)), 1)
+
+
 THROTTLED_SYSFS = "/sys/devices/platform/soc/soc:firmware/get_throttled"
 
 
@@ -2087,6 +2109,7 @@ def collect_system(cfg):
     load = _safe(os.getloadavg)
     if load:
         info["load1"], info["load5"], info["load15"] = [round(x, 2) for x in load]
+    info["cpu_pct"] = _safe(_cpu_pct)
 
     mem = {}
     for line in (_read("/proc/meminfo", "") or "").splitlines():
@@ -2824,6 +2847,7 @@ def main():
 
     push_config = True   # al primo giro invio comunque la configurazione al server
     cycle = 0
+    _safe(_cpu_pct)                    # inizio della misura: già il primo report ha l'uso reale della CPU
     sampler = TrafficSampler()
     sampler.cfg = cfg
     sampler.start()
